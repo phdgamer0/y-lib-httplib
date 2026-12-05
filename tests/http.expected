@@ -1,7 +1,7 @@
 [Http] the handler of POST /echo failed: KeyError: Key not found: content-type
 [Http] the handler of GET /broken failed: ValueError: handler bug
 [Http] the handler of GET /broken failed: ValueError: handler bug
-[Http] the handler of GET /bad failed: TypeError: the handler of GET /bad must return a str, None, or a dict with "status", "body", "type", "headers"; got int
+[Http] the handler of GET /bad failed: TypeError: the handler of GET /bad must return a str, None, or a dict with "status", "body", "type", "headers", "file" or "stream"; got int
 0 false false
 true true true
 200 true hello ada text/plain; charset=utf-8 text/plain; charset=utf-8 absent
@@ -25,7 +25,7 @@ refused without the authority: true
 hello unchecked
 Http.Server: the key does not belong to the certificate
 Http.Server: certPem is not a certificate in PEM form
-Http.Server: give both certPem and keyPem, or neither
+Http.Server: give certPem and keyPem together (and clientCaPem only with them), or nothing
 Http.Get: the url must start with http:// or https://, got 'ftp://x'
 Http.Get: the url has no host: 'http://'
 IOError: true

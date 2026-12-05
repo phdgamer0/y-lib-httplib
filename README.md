@@ -4,10 +4,15 @@ HTTP and HTTPS client and server for y--, on cpp-httplib and OpenSSL, plus raw T
 builds two libraries: `Http` (`liby-http`) and `Socket` (`liby-socket`).
 
 - **Client:** `Get`, `Head`, `Delete`, `Options`, `Post`, `Put`, `Patch`, `Request` (any method), `PostForm`
-  (multipart upload), `Download` (straight to a file). Options: headers, query, timeout, redirects, basic and bearer
-  auth, client certificate, private certificate authority. The server's certificate is checked by default.
-- **Server:** routes with `:name` parts, static folders, body size limit, HTTPS from PEM text (made with the
-  Crypto library). Handlers are y-- functions.
+  (multipart upload), `Download` (straight to a file), `Stream` (read the body piece by piece), `Events`
+  (server-sent events), and a persistent `Client` that keeps its connection. Options: headers, query, timeouts,
+  redirects, basic, digest and bearer auth, proxy with its own auth, client certificate, private certificate
+  authority, compression, local interface, IPv4 or IPv6, host map, response size limit, Range requests.
+- **Server:** routes with `:name` parts, hooks (`before`, `beforeHandler`, `after`, `onError`, `onLog`, `onFile`,
+  `onNetworkError`, `onExpectContinue`), static folders with content types, default headers, keep-alive and
+  timeouts, trusted proxies, replies from a file, streamed replies and server-sent events, HTTPS and mutual TLS
+  from PEM text (made with the Crypto library), gzip / Brotli / zstd when their libraries are installed.
+- **WebSocket:** server routes with sub-protocols and a list of open connections; a client for `ws://` and `wss://`.
 - **Socket:** TCP and UDP, IPv4 and IPv6, timeouts, non-blocking mode, socket options.
 
 ## Installation
@@ -69,8 +74,42 @@ without locks. The network work happens on other threads; a request waits until 
 - A request the program itself makes while its server runs is answered too, so a test can call its own server.
 
 A handler returns a str (sent as `text/plain`), `None` (204), or a dict with `"status"`, `"body"`, `"type"`,
-`"headers"`; `Http.Json`, `Http.Html` and `Http.Redirect` build such a dict. An error in a handler is printed and
+`"headers"`, `"file"` or `"stream"`; `Http.Json`, `Http.Html`, `Http.Redirect`, `Http.File`, `Http.StreamReply` and
+`Http.EventsReply` build such a dict. An error in a handler is printed and
 the client gets a 500; the server goes on.
+
+### WebSocket
+
+```ymm
+import Http
+
+let server = Http.Server()
+
+define function chat(conn, event, data): {
+    if event === "text": {
+        for other in server.connections() do: {
+            other.send(data)                 ~ to everyone
+        }
+    }
+}
+
+define function main(): {
+    server.WebSocket("/chat", chat)
+    server.listen("0.0.0.0", 8080)
+}
+```
+
+The handler gets `"open"`, `"text"` (data is a str), `"binary"` (data is a list of ints) and `"close"`, on the
+program's thread like every other handler. A client: `let w = Http.WebSocket("ws://host/chat")`, then `w.send(...)`
+and `w.read()`.
+
+### Limits
+
+- A secure WebSocket client (`wss://`) with the certificate check on must connect by host name; the underlying
+  library does not match a certificate against an IP address there.
+- A stream function and a WebSocket handler are called from `listen()` or `handle()`; a program that does neither
+  for 60 seconds lets the waiting request fail with status 504.
+- Not run by the tests: a proxy, digest auth, `onNetworkError`, `onExpectContinue`, `Events` with reconnect.
 
 ### Changed from the first version
 

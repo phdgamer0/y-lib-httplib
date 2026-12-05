@@ -1,0 +1,49 @@
+[Http] the handler of GET /fail failed: ValueError: oops
+hello a yes ymm
+401 <h1>401 for /secret</h1> secret data
+404 <h1>404 for /nowhere</h1> text/html; charset=utf-8
+<h1>500 for /fail</h1> 413
+range test: 0123456789 1 max-age=60 text/css application/x-zzz
+206 01234 bytes 12-16/23 bytes=5- bytes=-4
+range test: 0123456789 text/x-custom
+true false 404
+["tls", "gzip", "brotli", "zstd"] 5000 true
+gzip true
+secret data hello kept 127.0.0.1 true true
+404 hello req 200
+true
+Http.Client: option "body" belongs to one request, not to the connection
+200 true chunked piece 1;piece 2;piece 3; true true
+100 50 4850
+text/event-stream message first true update two
+lines 7 7 None
+["route /hello", "GET /hello 200", "GET /secret 401", "GET /secret 401", "route /secret", "GET /secret 200", "GET /nowhere 404", "route /fail", "GET /fail 500", "POST /hello 413", "GET /files/digits.txt 200", "GET /files/style.css 200", "GET /files/data.zzz 200", "GET /files/digits.txt 206", "route /file", "GET /file 200", "route /filetyped", "GET /filetyped 200", "GET /files/digits.txt 404", "route /big", "GET /big 200", "route /big", "GET /big 200", "route /secret", "GET /secret 200", "route /hello", "GET /hello 200", "POST /hello 404", "route /hello", "GET /hello 200", "route /hello", "HEAD /hello 200", "route /stream", "GET /stream 200", "route /big", "GET /big 200", "route /events", "GET /events 200"]
+127.0.0.1 203.0.113.9
+["GET /ip 200", "GET /ip 200"]
+Http.Get: option "family" must be 4 or 6
+Http.Get: option "proxy" must be "host:port", got 'nohost'
+Http.Get: proxy authentication needs "proxy": "host:port"
+Http.Get: option "digest" needs "user" and "password"
+Http.Server.family: version must be 4 or 6
+Http.Server.keepAlive: both values must be at least 1
+true v1 text
+1 true /chat
+HI
+binary [1, 2, 3, 255]
+to everyone
+None false
+["open /chat", "text hi", "binary", "text bye", "close"] 0
+Http.WebSocketClient.send: the connection is closed
+Http.WebSocket: the url must start with ws:// or wss://, got 'http://x'
+true
+true
+refused without a client certificate
+alice via localhost
+refused with a certificate of another authority
+Http.Get: a client certificate is "certFile" with "keyFile", or "certPem" with "keyPem"
+Http.Server: clientCaPem holds no certificate in PEM form
+Http.Server: give certPem and keyPem together (and clientCaPem only with them), or nothing
+no certificate
+welcome
+SECURE
+wss refused without the authority

@@ -13,4 +13,3 @@
 #endif
 #include "util.hpp"
 
-void registerHttp(ymmlib::Module &m);

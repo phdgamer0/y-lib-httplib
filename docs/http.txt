@@ -7,7 +7,7 @@ Import:
 
 ----------------------------------------------------------------------------
 FUNCTION: Http.Request(method: str, url: str, options?: dict) -> Response
-    Send any request ("GET", "POST", "PROPFIND", ...). Raises IOError when there is no connection and TimeoutError when no answer comes; a 404 or 500 is a normal Response. options is a dict: "headers" (dict), "query" (dict, added to the url), "timeout" (seconds, default 30), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "user" + "password" (basic auth), "token" (bearer auth), "certFile" + "keyFile" (client certificate), and for the general Request also "body" and "type".
+    Send any request ("GET", "POST", "PROPFIND", ...). Raises IOError when there is no connection and TimeoutError when no answer comes; a 404 or 500 is a normal Response. options is a dict; connection: "timeout" (seconds per step, default 30), "maxTime" (seconds for the whole request), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "certFile" + "keyFile" or "certPem" + "keyPem" (client certificate), "user" + "password" (basic auth; with "digest": true digest auth), "token" (bearer auth), "proxy": "host:port" with "proxyUser" + "proxyPassword" or "proxyToken", "compress" (compress the request body), "decompress" (default true), "interface" (local network interface), "family" (4 or 6), "hostMap" (dict from host name to address), "noDelay", "keepAlive", "maxBody" (largest accepted answer in bytes), "pathEncode"; per request: "headers" (dict), "query" (dict, added to the url), "body", "type".
 
 ----------------------------------------------------------------------------
 FUNCTION: Http.Get(url: str, options?: dict) -> Response
@@ -54,6 +54,22 @@ FUNCTION: Http.DecodeUrl(text: str) -> str
     The reverse of EncodeUrl.
 
 ----------------------------------------------------------------------------
+FUNCTION: Http.Range(first: int, last?: int) -> str
+    The value of a Range header for bytes first to last (to the end when last is absent; a negative first means the last -first bytes). Use it as {"headers": {"Range": Http.Range(0, 99)}}; the answer has status 206.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.Features() -> list[str]
+    What this build of the library can do: "tls", and the compressions "gzip", "brotli", "zstd".
+
+----------------------------------------------------------------------------
+FUNCTION: Http.Stream(url: str, options?: dict, method?: str) -> ResponseStream
+    Send a request (default GET) and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.Events(url: str, options?: dict, reconnect?: bool) -> EventStream
+    Open a stream of server-sent events (text/event-stream). With reconnect true, a stream that ends is opened again from the last event id.
+
+----------------------------------------------------------------------------
 FUNCTION: Http.Json(text: str, status?: int) -> dict
     A handler result: JSON text with content type application/json.
 
@@ -64,6 +80,26 @@ FUNCTION: Http.Html(text: str, status?: int) -> dict
 ----------------------------------------------------------------------------
 FUNCTION: Http.Redirect(url: str, status?: int) -> dict
     A handler result: send the client to another url (status default 302).
+
+----------------------------------------------------------------------------
+FUNCTION: Http.File(path: str, type?: str) -> dict
+    A handler result: the content of a file, sent without loading it into the program. The content type comes from the extension unless type is given.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.StreamReply(next: function, type?: str) -> dict
+    A handler result whose body is made piece by piece: next() is called again and again and returns a str or list[int]; None or "" ends the body. The pieces are sent as they are made (chunked).
+
+----------------------------------------------------------------------------
+FUNCTION: Http.EventsReply(next: function) -> dict
+    A handler result that is a stream of server-sent events: next() returns the text of the next event (see Event), or None to end.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.Event(data: str, event?: str, id?: str) -> str
+    The text of one server-sent event, for a function given to EventsReply.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.WebSocket(url: str, options?: dict) -> WebSocketClient
+    Connect to a WebSocket server ("ws://host/path" or "wss://host/path"). options: "headers" (dict; "Sec-WebSocket-Protocol" asks for sub-protocols), "timeout" (seconds read() waits, default 300), "ping" (seconds between pings), "verify" (default true), "caFile", "caPem". With verify on, connect by host name: the underlying library does not match a certificate against an IP address here.
 
 ----------------------------------------------------------------------------
 CLASS: Http.Response
@@ -78,16 +114,132 @@ METHOD: Response.header(name: str, fallback?: str) -> str
     One header, by name in any case; fallback (default "") when it is absent.
 
 ----------------------------------------------------------------------------
+CLASS: Http.Client
+    A connection to one server that stays open between requests, with its options set once. Paths are given without the host: client.Get("/items"). Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+CONSTRUCTOR: Http.Client(baseUrl: str, options?: dict) -> Client
+    baseUrl is "http://host" or "https://host:port". "headers" here are sent with every request. options is a dict; connection: "timeout" (seconds per step, default 30), "maxTime" (seconds for the whole request), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "certFile" + "keyFile" or "certPem" + "keyPem" (client certificate), "user" + "password" (basic auth; with "digest": true digest auth), "token" (bearer auth), "proxy": "host:port" with "proxyUser" + "proxyPassword" or "proxyToken", "compress" (compress the request body), "decompress" (default true), "interface" (local network interface), "family" (4 or 6), "hostMap" (dict from host name to address), "noDelay", "keepAlive", "maxBody" (largest accepted answer in bytes), "pathEncode"; per request: "headers" (dict), "query" (dict, added to the url), "body", "type".
+
+
+METHOD: Client.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: Client.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: Client.Request(method: str, path: str, options?: dict) -> Response
+    Send any request on this connection. A call's options are "headers", "query", "body", "type".
+
+
+METHOD: Client.Get(path: str, options?: dict) -> Response
+    GET a path on this connection.
+
+
+METHOD: Client.Head(path: str, options?: dict) -> Response
+    HEAD a path on this connection.
+
+
+METHOD: Client.Delete(path: str, options?: dict) -> Response
+    DELETE a path on this connection.
+
+
+METHOD: Client.Options(path: str, options?: dict) -> Response
+    OPTIONS a path on this connection.
+
+
+METHOD: Client.Post(path: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    POST a body to a path on this connection.
+
+
+METHOD: Client.Put(path: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PUT a body to a path on this connection.
+
+
+METHOD: Client.Patch(path: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PATCH a body to a path on this connection.
+
+
+METHOD: Client.PostForm(path: str, fields: dict, files?: dict, options?: dict) -> Response
+    POST a multipart form on this connection.
+
+
+METHOD: Client.Download(path: str, file: str, options?: dict) -> Response
+    GET a path and write the body to a file as it arrives.
+
+
+METHOD: Client.isConnected() -> bool
+    True while the connection of the last request is still open.
+
+
+METHOD: Client.host() -> str
+    The server's host name.
+
+
+METHOD: Client.port() -> int
+    The server's port.
+
+----------------------------------------------------------------------------
+CLASS: Http.ResponseStream
+    The answer to a request whose body is read piece by piece. Fields: status, ok, headers. Made by Http.Stream. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: ResponseStream.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: ResponseStream.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: ResponseStream.read(size?: int) -> str
+    The next piece of the body, up to size bytes (default 8192). "" at the end.
+
+
+METHOD: ResponseStream.readBytes(size?: int) -> list[int]
+    The next piece of the body as bytes. An empty list at the end.
+
+
+METHOD: ResponseStream.readAll() -> str
+    The rest of the body.
+
+
+METHOD: ResponseStream.ended() -> bool
+    True once the whole body was read.
+
+----------------------------------------------------------------------------
+CLASS: Http.EventStream
+    Server-sent events from a url. Fields: status, ok, headers. Made by Http.Events. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: EventStream.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: EventStream.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: EventStream.next() -> dict
+    The next event: {"event": str ("message" unless the server names one), "data": str, "id": str}. None when the stream has ended. Waits for an event; raises TimeoutError after the "timeout" option.
+
+
+METHOD: EventStream.lastId() -> str
+    The id of the last event received.
+
+----------------------------------------------------------------------------
 CLASS: Http.ServerRequest
-    What a handler receives. Fields: method, path, body (str), headers (dict, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), form and files (multipart: files maps a name to {"filename", "type", "content"}), remote (the client's address).
+    What a handler receives. Fields: method, path, body (str), headers (dict, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), form and files (multipart: files maps a name to {"filename", "type", "content"}), remote (the client's address), remotePort, sni (the host name the TLS client asked for), clientCert (None, or {"name", "issuer", "serial", "names"} of the client's certificate).
 
 ----------------------------------------------------------------------------
 CLASS: Http.Server
-    An HTTP or HTTPS server. Handlers are y-- functions that take a ServerRequest and return a str (sent as text/plain), None (204), or a dict with "status", "body", "type", "headers" (see Json, Html, Redirect). They run on the program's thread, one at a time, so they may use any variable. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    An HTTP or HTTPS server. Handlers are y-- functions that take a ServerRequest and return a str (sent as text/plain), None (204), or a dict with "status", "body", "type", "headers" (see Json, Html, Redirect, File, StreamReply, EventsReply). They run on the program's thread, one at a time, so they may use any variable. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
-CONSTRUCTOR: Http.Server(certPem?: str, keyPem?: str) -> Server
-    A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server.
+CONSTRUCTOR: Http.Server(certPem?: str, keyPem?: str, clientCaPem?: str) -> Server
+    A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server. With clientCaPem every client must show a certificate signed by that authority (mutual TLS).
 
 
 METHOD: Server.close() -> None
@@ -122,12 +274,84 @@ METHOD: Server.Options(pattern: str, handler: function) -> None
     Answer OPTIONS requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
 
-METHOD: Server.mount(urlPrefix: str, folder: str) -> None
-    Serve the files of a folder under a url prefix ("/" for the whole site).
+METHOD: Server.before(handler: function) -> None
+    Run a function for every request before a route is looked up (for login checks, CORS, redirects). It takes the ServerRequest; None lets the request go on, anything else is the reply.
+
+
+METHOD: Server.beforeHandler(handler: function) -> None
+    Like before, but it runs only when a route matched, just before its handler.
+
+
+METHOD: Server.onError(handler: function) -> None
+    Run a function for every answer with status 400 or more (no route, a failed handler, a too large body). It takes the ServerRequest and the status and returns the page to send (a str or a reply dict); None keeps the plain answer.
+
+
+METHOD: Server.after(handler: function) -> None
+    Run a function after the handler of every request. It takes the ServerRequest and the status; a dict with "headers" (and "status") is added to the answer, None changes nothing.
+
+
+METHOD: Server.onFile(handler: function) -> None
+    Run a function when a file of a mounted folder is sent. It takes the ServerRequest and the status; a dict with "headers" is added to the answer (for example Cache-Control).
+
+
+METHOD: Server.onLog(handler: function) -> None
+    Run a function after every answered request, for an access log. It takes the ServerRequest and the status.
+
+
+METHOD: Server.onLogUncompressed(handler: function) -> None
+    Like onLog, but it runs before the answer is compressed.
+
+
+METHOD: Server.onNetworkError(handler: function) -> None
+    Run a function when a connection fails below HTTP (a broken read, a bad TLS handshake). It takes a str that says what failed.
+
+
+METHOD: Server.onExpectContinue(handler: function) -> None
+    Run a function when a client asks "Expect: 100-continue" before it sends a large body. It takes the ServerRequest and returns the status: 100 to accept the body, or for example 417 or 413 to refuse.
+
+
+METHOD: Server.mount(urlPrefix: str, folder: str, headers?: dict) -> None
+    Serve the files of a folder under a url prefix ("/" for the whole site). headers are added to every file's answer.
+
+
+METHOD: Server.unmount(urlPrefix: str) -> bool
+    Stop serving a mounted folder. False when nothing was mounted there.
+
+
+METHOD: Server.mimeType(extension: str, type: str) -> None
+    The content type for files with an extension (without the dot), for example ("wasm", "application/wasm").
+
+
+METHOD: Server.defaultMimeType(type: str) -> None
+    The content type for files with an unknown extension (default application/octet-stream).
+
+
+METHOD: Server.defaultHeaders(headers: dict) -> None
+    Headers added to every answer.
 
 
 METHOD: Server.maxBody(bytes: int) -> None
-    Refuse request bodies larger than this (default 8 MB) with status 413.
+    Refuse request bodies larger than this with status 413.
+
+
+METHOD: Server.keepAlive(maxRequests: int, idleSeconds: int) -> None
+    How many requests one connection may carry, and how long it may stay idle between them.
+
+
+METHOD: Server.timeouts(readSeconds: float, writeSeconds: float, idleSeconds?: float) -> None
+    How long the server waits for a client to send, to take data, and (idleSeconds) between checks of an idle connection.
+
+
+METHOD: Server.noDelay(on: bool) -> None
+    Send small pieces at once instead of collecting them (TCP_NODELAY).
+
+
+METHOD: Server.family(version: int, ipv6Only?: bool) -> None
+    Listen with IPv4 (4) or IPv6 (6). With ipv6Only true an IPv6 server does not also take IPv4 clients.
+
+
+METHOD: Server.trustedProxies(addresses: list[str]) -> None
+    Addresses of reverse proxies in front of the server: for requests from them, request.remote is the client named in X-Forwarded-For.
 
 
 METHOD: Server.start(host: str, port: int) -> int
@@ -135,7 +359,7 @@ METHOD: Server.start(host: str, port: int) -> int
 
 
 METHOD: Server.handle(wait?: float) -> int
-    Run the handlers of the requests that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.
+    Run the functions of the requests and events that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.
 
 
 METHOD: Server.listen(host: str, port: int) -> None
@@ -156,3 +380,79 @@ METHOD: Server.isRunning() -> bool
 
 METHOD: Server.isTls() -> bool
     True for an HTTPS server.
+
+
+METHOD: Server.WebSocket(pattern: str, handler: function, protocols?: list[str]) -> None
+    Accept WebSocket connections on a path. handler(connection, event, data) runs on the program's thread: event is "open" (data ""), "text" (data is a str), "binary" (data is a list[int]) or "close" (data ""). protocols are the sub-protocols the server accepts; the first one the client also offers is chosen.
+
+
+METHOD: Server.webSocketPing(seconds: int) -> None
+    How often the server pings its WebSocket clients to keep the connections alive (0: never).
+
+
+METHOD: Server.connections() -> list[WebSocketConnection]
+    The WebSocket connections that are open now, for sending one message to all of them.
+
+----------------------------------------------------------------------------
+CLASS: Http.WebSocketConnection
+    One client connected to a WebSocket route of a Server. Field: request (the ServerRequest that opened it). Given to the route's handler. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: WebSocketConnection.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: WebSocketConnection.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: WebSocketConnection.send(text: str) -> None
+    Send a text message to this client.
+
+
+METHOD: WebSocketConnection.sendBytes(data: list[int]) -> None
+    Send a binary message to this client.
+
+
+METHOD: WebSocketConnection.end(code?: int, reason?: str) -> None
+    Close the connection from the server's side (code default 1000, normal). The handler then gets the "close" event.
+
+
+METHOD: WebSocketConnection.isOpen() -> bool
+    True while the client is connected.
+
+----------------------------------------------------------------------------
+CLASS: Http.WebSocketClient
+    A WebSocket connection to a server. Made by Http.WebSocket. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: WebSocketClient.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: WebSocketClient.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: WebSocketClient.send(text: str) -> None
+    Send a text message.
+
+
+METHOD: WebSocketClient.sendBytes(data: list[int]) -> None
+    Send a binary message.
+
+
+METHOD: WebSocketClient.read() -> dict
+    Wait for the next message: {"type": "text", "data": str} or {"type": "binary", "data": list[int]}. None when the connection has closed. Raises TimeoutError when nothing arrives within the "timeout" option.
+
+
+METHOD: WebSocketClient.end(code?: int, reason?: str) -> None
+    Close the connection (code default 1000, normal).
+
+
+METHOD: WebSocketClient.isOpen() -> bool
+    True while the connection is open.
+
+
+METHOD: WebSocketClient.protocol() -> str
+    The sub-protocol the server chose, or "".
