@@ -16,7 +16,7 @@ This will automatically clone the repository, build the shared library (`liby-ht
 
 ```ymm
 import Http
-from Http import *
+import * from Http
 
 define function main(): {
     res = Get("http://example.com", "/")

@@ -15,7 +15,7 @@ RuntimeError.
 
 Import examples:
     import Http
-    from Http import Get, Post
+    import Get, Post from Http
 
 ────────────────────────────────────────────────────────────────────────────
 NAME
