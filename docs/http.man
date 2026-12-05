@@ -1,59 +1,157 @@
-.TH HTTP 3 "2026" "y-- standard library" "y-- Library Reference"
+.TH HTTP 3 "" "y--" "y-- library"
 .SH NAME
-Http \- HTTP client and server
-.SH DESCRIPTION
-The
-.B Http
-module provides HTTP client functions (Get, Post, Put, Delete) and an
-HTTP/HTTPS server.  Uses the cpp-httplib library.
+Http \- HTTP and HTTPS client and server (cpp\-httplib). A server's handlers run on the thread of the program, one at a time.
+.SH SYNOPSIS
+import Http
+.SH FUNCTION
+.B Http.Request(method: str, url: str, options?: dict) \-> Response
 .PP
-HTTP responses are HttpResponse instances with fields
-.B status (int)
-and
-.B body (string).
-A completely failed request returns
-.B none().
+Send any request ("GET", "POST", "PROPFIND", ...). Raises IOError when there is no connection and TimeoutError when no answer comes; a 404 or 500 is a normal Response. options is a dict: "headers" (dict), "query" (dict, added to the url), "timeout" (seconds, default 30), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "user" + "password" (basic auth), "token" (bearer auth), "certFile" + "keyFile" (client certificate), and for the general Request also "body" and "type".
+.SH FUNCTION
+.B Http.Get(url: str, options?: dict) \-> Response
 .PP
-HTTPS requires OpenSSL support compiled in; otherwise RuntimeError is raised.
-.SH "CLIENT FUNCTIONS"
-.SS Get
-HttpResponse() Get(url: string(), path: string())
-.br
-HTTP GET request.  url = base URL, path = resource path.
-.SS Post
-HttpResponse() Post(url, path, body: string(), contentType: string())
-.br
-HTTP POST with body and content type.
-.SS Put
-HttpResponse() Put(url, path, body: string(), contentType: string())
-.br
-HTTP PUT with body and content type.
-.SS Delete
-HttpResponse() Delete(url: string(), path: string())
-.br
-HTTP DELETE request.
-.SH "SERVER FUNCTIONS"
-.SS Server
-HttpServerObj() Server()
-.br
-Creates an HTTP server.  Methods:
-.RS
-.TP
-Get(path, lambda)
-Register a GET route handler.
-.TP
-Post(path, lambda)
-Register a POST route handler.
-.TP
-set_mount_point(mount, dir)
-Serve static files from dir at mount path.
-.TP
-listen(host, port)
-Start the server (blocks).
-.RE
-.SS SSLServer
-HttpsServerObj() SSLServer(certPath, keyPath)
-.br
-Creates an HTTPS server (requires OpenSSL).  Same methods as Server.
-.SH "SEE ALSO"
-Socket(3), Json(3)
+GET a url. See Request for the options.
+.SH FUNCTION
+.B Http.Head(url: str, options?: dict) \-> Response
+.PP
+HEAD a url. See Request for the options.
+.SH FUNCTION
+.B Http.Delete(url: str, options?: dict) \-> Response
+.PP
+DELETE a url. See Request for the options.
+.SH FUNCTION
+.B Http.Options(url: str, options?: dict) \-> Response
+.PP
+OPTIONS a url. See Request for the options.
+.SH FUNCTION
+.B Http.Post(url: str, body?: str | list[int], type?: str, options?: dict) \-> Response
+.PP
+POST a body to a url. type is the content type (default "text/plain; charset=utf\-8"; for JSON pass "application/json"). See Request for the options.
+.SH FUNCTION
+.B Http.Put(url: str, body?: str | list[int], type?: str, options?: dict) \-> Response
+.PP
+PUT a body to a url. type is the content type (default "text/plain; charset=utf\-8"; for JSON pass "application/json"). See Request for the options.
+.SH FUNCTION
+.B Http.Patch(url: str, body?: str | list[int], type?: str, options?: dict) \-> Response
+.PP
+PATCH a body to a url. type is the content type (default "text/plain; charset=utf\-8"; for JSON pass "application/json"). See Request for the options.
+.SH FUNCTION
+.B Http.PostForm(url: str, fields: dict, files?: dict, options?: dict) \-> Response
+.PP
+POST a multipart form. fields is a dict from name to text; files is a dict from name to a path of a file to upload.
+.SH FUNCTION
+.B Http.Download(url: str, path: str, options?: dict) \-> Response
+.PP
+GET a url and write the body to a file as it arrives (the Response's body is then empty).
+.SH FUNCTION
+.B Http.EncodeUrl(text: str) \-> str
+.PP
+Percent\-encode a text for use inside a url (one path part or one query value).
+.SH FUNCTION
+.B Http.DecodeUrl(text: str) \-> str
+.PP
+The reverse of EncodeUrl.
+.SH FUNCTION
+.B Http.Json(text: str, status?: int) \-> dict
+.PP
+A handler result: JSON text with content type application/json.
+.SH FUNCTION
+.B Http.Html(text: str, status?: int) \-> dict
+.PP
+A handler result: an HTML page.
+.SH FUNCTION
+.B Http.Redirect(url: str, status?: int) \-> dict
+.PP
+A handler result: send the client to another url (status default 302).
+.SH CLASS
+.B Http.Response
+.PP
+The answer to a request. Fields: status (int), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case).
+.SH METHOD
+.B Response.bytes() \-> list[int]
+.PP
+The body as bytes, for content that is not text.
+.SH METHOD
+.B Response.header(name: str, fallback?: str) \-> str
+.PP
+One header, by name in any case; fallback (default "") when it is absent.
+.SH CLASS
+.B Http.ServerRequest
+.PP
+What a handler receives. Fields: method, path, body (str), headers (dict, lower\-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), form and files (multipart: files maps a name to {"filename", "type", "content"}), remote (the client's address).
+.SH CLASS
+.B Http.Server
+.PP
+An HTTP or HTTPS server. Handlers are y\-\- functions that take a ServerRequest and return a str (sent as text/plain), None (204), or a dict with "status", "body", "type", "headers" (see Json, Html, Redirect). They run on the program's thread, one at a time, so they may use any variable. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+.SH CONSTRUCTOR
+.B Http.Server(certPem?: str, keyPem?: str) \-> Server
+.PP
+A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server.
+.SH METHOD
+.B Server.close() \-> None
+.PP
+Release the resource now. Safe to call twice.
+.SH METHOD
+.B Server.closed() \-> bool
+.PP
+True once the resource was released.
+.SH METHOD
+.B Server.Get(pattern: str, handler: function) \-> None
+.PP
+Answer GET requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+.SH METHOD
+.B Server.Post(pattern: str, handler: function) \-> None
+.PP
+Answer POST requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+.SH METHOD
+.B Server.Put(pattern: str, handler: function) \-> None
+.PP
+Answer PUT requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+.SH METHOD
+.B Server.Patch(pattern: str, handler: function) \-> None
+.PP
+Answer PATCH requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+.SH METHOD
+.B Server.Delete(pattern: str, handler: function) \-> None
+.PP
+Answer DELETE requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+.SH METHOD
+.B Server.Options(pattern: str, handler: function) \-> None
+.PP
+Answer OPTIONS requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+.SH METHOD
+.B Server.mount(urlPrefix: str, folder: str) \-> None
+.PP
+Serve the files of a folder under a url prefix ("/" for the whole site).
+.SH METHOD
+.B Server.maxBody(bytes: int) \-> None
+.PP
+Refuse request bodies larger than this (default 8 MB) with status 413.
+.SH METHOD
+.B Server.start(host: str, port: int) \-> int
+.PP
+Begin to accept connections and return the port (port 0 picks a free one). Requests wait until the program calls handle() or makes a request of its own.
+.SH METHOD
+.B Server.handle(wait?: float) \-> int
+.PP
+Run the handlers of the requests that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.
+.SH METHOD
+.B Server.listen(host: str, port: int) \-> None
+.PP
+start, then handle requests until a handler calls stop(). Blocks.
+.SH METHOD
+.B Server.stop() \-> None
+.PP
+Stop accepting connections. Safe to call from a handler; listen() then returns.
+.SH METHOD
+.B Server.port() \-> int
+.PP
+The port the server listens on (0 before start).
+.SH METHOD
+.B Server.isRunning() \-> bool
+.PP
+True between start and stop.
+.SH METHOD
+.B Server.isTls() \-> bool
+.PP
+True for an HTTPS server.

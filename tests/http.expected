@@ -1,0 +1,40 @@
+[Http] the handler of POST /echo failed: KeyError: Key not found: content-type
+[Http] the handler of GET /broken failed: ValueError: handler bug
+[Http] the handler of GET /broken failed: ValueError: handler bug
+[Http] the handler of GET /bad failed: TypeError: the handler of GET /bad must return a str, None, or a dict with "status", "body", "type", "headers"; got int
+0 false false
+true true true
+200 true hello ada text/plain; charset=utf-8 text/plain; charset=utf-8 absent
+hello a b&c 2
+{"id": "42", "method": "GET"} application/json {"id": "7", "method": "DELETE"}
+201 true {"k": 1} application/json 8
+put body hi 500
+500 Internal Server Error
+204 500 404 false
+hello moved 302 /hello?name=moved
+report|upload.bin|upload me
+Bearer abc Basic dTpw Custom x
+text/html; charset=utf-8 static file true hello req
+200 true true
+[104, 101, 108, 108, 111, 32, 120]
+false
+IOError: true
+Server is closed
+true hello tls
+refused without the authority: true
+hello unchecked
+Http.Server: the key does not belong to the certificate
+Http.Server: certPem is not a certificate in PEM form
+Http.Server: give both certPem and keyPem, or neither
+Http.Get: the url must start with http:// or https://, got 'ftp://x'
+Http.Get: the url has no host: 'http://'
+IOError: true
+true
+Http.Get: option "timeout" must be a number of seconds
+Http.Get: option "timeout" must be greater than 0
+Http.PostForm: cannot open 'missing.bin'
+Http.Server.Get: argument 2 'handler' must be function, got int
+Http.Server.start: port must be from 0 to 65535, got 70000
+Http.Server.mount: 'no_such_folder' is not a folder
+a%20b%26c%2Fd%3F%C3%A9 true
+handled in order, on this thread: 8

@@ -1,210 +1,158 @@
 MODULE: Http
-PURPOSE: HTTP client functions (GET, POST, PUT, DELETE) and an HTTP/HTTPS
-         server using the cpp-httplib library.
+PURPOSE: HTTP and HTTPS client and server (cpp-httplib). A server's handlers run on the thread of the program, one at a time.
 
-HTTP responses are returned as HttpResponse instances with fields:
-    status (int())   - HTTP status code (e.g. 200, 404).
-    body   (string())- Response body text.
-
-When the request fails entirely (network error), none() is returned
-instead of an HttpResponse.
-
-HTTPS support requires the library to be compiled with OpenSSL
-(CPPHTTPLIB_OPENSSL_SUPPORT).  Attempting HTTPS without OpenSSL raises
-RuntimeError.
-
-Import examples:
+Import:
     import Http
-    import Get, Post from Http
+    import * from Http
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Get - Http module
+----------------------------------------------------------------------------
+FUNCTION: Http.Request(method: str, url: str, options?: dict) -> Response
+    Send any request ("GET", "POST", "PROPFIND", ...). Raises IOError when there is no connection and TimeoutError when no answer comes; a 404 or 500 is a normal Response. options is a dict: "headers" (dict), "query" (dict, added to the url), "timeout" (seconds, default 30), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "user" + "password" (basic auth), "token" (bearer auth), "certFile" + "keyFile" (client certificate), and for the general Request also "body" and "type".
 
-SYNOPSIS
-    HttpResponse() Get(url: string(), path: string())
+----------------------------------------------------------------------------
+FUNCTION: Http.Get(url: str, options?: dict) -> Response
+    GET a url. See Request for the options.
 
-DESCRIPTION
-    Performs an HTTP GET request.  url is the server base URL (including
-    protocol, host, and optional port), path is the resource path on the
-    server.
+----------------------------------------------------------------------------
+FUNCTION: Http.Head(url: str, options?: dict) -> Response
+    HEAD a url. See Request for the options.
 
-    For HTTPS URLs (starting with "https://"), the host is extracted by
-    stripping the "https://" prefix and used to create an SSLClient with
-    server certificate verification disabled.
+----------------------------------------------------------------------------
+FUNCTION: Http.Delete(url: str, options?: dict) -> Response
+    DELETE a url. See Request for the options.
 
-    For HTTP, a plain Client is used with url as the base.
+----------------------------------------------------------------------------
+FUNCTION: Http.Options(url: str, options?: dict) -> Response
+    OPTIONS a url. See Request for the options.
 
-ARGUMENTS
-    url  (string()) - Server base URL, e.g. "http://example.com" or
-                      "https://api.example.com".
-    path (string()) - Request path, e.g. "/index.html" or "/api/data".
+----------------------------------------------------------------------------
+FUNCTION: Http.Post(url: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    POST a body to a url. type is the content type (default "text/plain; charset=utf-8"; for JSON pass "application/json"). See Request for the options.
 
-RETURN VALUE
-    HttpResponse() - Instance with fields status (int) and body (string).
-    none()         - If the request fails entirely.
+----------------------------------------------------------------------------
+FUNCTION: Http.Put(url: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PUT a body to a url. type is the content type (default "text/plain; charset=utf-8"; for JSON pass "application/json"). See Request for the options.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 2.
-    RuntimeError  - if HTTPS is requested but OpenSSL is not compiled in.
+----------------------------------------------------------------------------
+FUNCTION: Http.Patch(url: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PATCH a body to a url. type is the content type (default "text/plain; charset=utf-8"; for JSON pass "application/json"). See Request for the options.
 
-EXAMPLES
-    res = Get("http://example.com", "/")
-    res.status  -> 200
-    res.body    -> "<!DOCTYPE html>..."
+----------------------------------------------------------------------------
+FUNCTION: Http.PostForm(url: str, fields: dict, files?: dict, options?: dict) -> Response
+    POST a multipart form. fields is a dict from name to text; files is a dict from name to a path of a file to upload.
 
-SEE ALSO
-    Post, Put, Delete, Server
+----------------------------------------------------------------------------
+FUNCTION: Http.Download(url: str, path: str, options?: dict) -> Response
+    GET a url and write the body to a file as it arrives (the Response's body is then empty).
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Post - Http module
+----------------------------------------------------------------------------
+FUNCTION: Http.EncodeUrl(text: str) -> str
+    Percent-encode a text for use inside a url (one path part or one query value).
 
-SYNOPSIS
-    HttpResponse() Post(url: string(), path: string(), body: string(),
-                        contentType: string())
+----------------------------------------------------------------------------
+FUNCTION: Http.DecodeUrl(text: str) -> str
+    The reverse of EncodeUrl.
 
-DESCRIPTION
-    Performs an HTTP POST request with the given body and content type.
+----------------------------------------------------------------------------
+FUNCTION: Http.Json(text: str, status?: int) -> dict
+    A handler result: JSON text with content type application/json.
 
-ARGUMENTS
-    url         (string()) - Server base URL.
-    path        (string()) - Request path.
-    body        (string()) - Request body.
-    contentType (string()) - MIME type, e.g. "application/json".
+----------------------------------------------------------------------------
+FUNCTION: Http.Html(text: str, status?: int) -> dict
+    A handler result: an HTML page.
 
-RETURN VALUE
-    HttpResponse() or none() on total failure.
+----------------------------------------------------------------------------
+FUNCTION: Http.Redirect(url: str, status?: int) -> dict
+    A handler result: send the client to another url (status default 302).
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 4.
-    RuntimeError  - for HTTPS without OpenSSL.
+----------------------------------------------------------------------------
+CLASS: Http.Response
+    The answer to a request. Fields: status (int), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case).
 
-EXAMPLES
-    res = Post("http://api.example.com", "/data",
-               "{\"key\": 1}", "application/json")
 
-SEE ALSO
-    Get, Put, Delete
+METHOD: Response.bytes() -> list[int]
+    The body as bytes, for content that is not text.
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Put - Http module
 
-SYNOPSIS
-    HttpResponse() Put(url: string(), path: string(), body: string(),
-                       contentType: string())
+METHOD: Response.header(name: str, fallback?: str) -> str
+    One header, by name in any case; fallback (default "") when it is absent.
 
-DESCRIPTION
-    Performs an HTTP PUT request.  Arguments and return value are identical
-    to Post.
+----------------------------------------------------------------------------
+CLASS: Http.ServerRequest
+    What a handler receives. Fields: method, path, body (str), headers (dict, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), form and files (multipart: files maps a name to {"filename", "type", "content"}), remote (the client's address).
 
-ARGUMENTS
-    url         (string()) - Server base URL.
-    path        (string()) - Request path.
-    body        (string()) - Request body.
-    contentType (string()) - MIME type.
+----------------------------------------------------------------------------
+CLASS: Http.Server
+    An HTTP or HTTPS server. Handlers are y-- functions that take a ServerRequest and return a str (sent as text/plain), None (204), or a dict with "status", "body", "type", "headers" (see Json, Html, Redirect). They run on the program's thread, one at a time, so they may use any variable. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
-RETURN VALUE
-    HttpResponse() or none() on total failure.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 4.
-    RuntimeError  - for HTTPS without OpenSSL.
+CONSTRUCTOR: Http.Server(certPem?: str, keyPem?: str) -> Server
+    A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server.
 
-EXAMPLES
-    Put("http://api.example.com", "/item/1", "data", "text/plain")
 
-SEE ALSO
-    Get, Post, Delete
+METHOD: Server.close() -> None
+    Release the resource now. Safe to call twice.
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Delete - Http module
 
-SYNOPSIS
-    HttpResponse() Delete(url: string(), path: string())
+METHOD: Server.closed() -> bool
+    True once the resource was released.
 
-DESCRIPTION
-    Performs an HTTP DELETE request.
 
-ARGUMENTS
-    url  (string()) - Server base URL.
-    path (string()) - Request path.
+METHOD: Server.Get(pattern: str, handler: function) -> None
+    Answer GET requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
-RETURN VALUE
-    HttpResponse() or none() on total failure.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 2.
-    RuntimeError  - for HTTPS without OpenSSL.
+METHOD: Server.Post(pattern: str, handler: function) -> None
+    Answer POST requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
-EXAMPLES
-    Delete("http://api.example.com", "/item/1")
 
-SEE ALSO
-    Get, Post, Put
+METHOD: Server.Put(pattern: str, handler: function) -> None
+    Answer PUT requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Server - Http module
 
-SYNOPSIS
-    HttpServerObj() Server()
+METHOD: Server.Patch(pattern: str, handler: function) -> None
+    Answer PATCH requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
-DESCRIPTION
-    Creates a new HTTP server object wrapping a httplib::Server instance
-    allocated on the heap.  The returned HttpServerObj has the following
-    methods:
-        Get(path, lambda)              - Register a GET route handler.
-        Post(path, lambda)             - Register a POST route handler.
-        set_mount_point(mount, dir)    - Serve static files from dir at mount.
-        listen(host, port)             - Start listening (blocks).
 
-    Route handlers (Get/Post) receive the request body as a string argument
-    via the lambda.  If the lambda returns a string, it is sent as the
-    response body with content type "application/json".  Otherwise "Success"
-    is sent.  Exceptions in the handler result in a 500 response.
+METHOD: Server.Delete(pattern: str, handler: function) -> None
+    Answer DELETE requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
-ARGUMENTS
-    (none)
 
-RETURN VALUE
-    HttpServerObj() - An HTTP server instance.
+METHOD: Server.Options(pattern: str, handler: function) -> None
+    Answer OPTIONS requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
 
-ERRORS
-    None.
 
-EXAMPLES
-    svr = Http.Server()
-    svr.Get("/hello", fn(body) { return "\"hello world\"" })
-    svr.listen("0.0.0.0", 8080)
+METHOD: Server.mount(urlPrefix: str, folder: str) -> None
+    Serve the files of a folder under a url prefix ("/" for the whole site).
 
-SEE ALSO
-    Get, Post, Put, Delete
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    SSLServer - Http module
+METHOD: Server.maxBody(bytes: int) -> None
+    Refuse request bodies larger than this (default 8 MB) with status 413.
 
-SYNOPSIS
-    HttpsServerObj() SSLServer(certPath: string(), keyPath: string())
 
-DESCRIPTION
-    Creates an HTTPS server object.  Only available when the library is
-    compiled with CPPHTTPLIB_OPENSSL_SUPPORT.  Has the same methods as
-    the plain Server.
+METHOD: Server.start(host: str, port: int) -> int
+    Begin to accept connections and return the port (port 0 picks a free one). Requests wait until the program calls handle() or makes a request of its own.
 
-ARGUMENTS
-    certPath (string()) - Path to the SSL certificate file.
-    keyPath  (string()) - Path to the SSL private key file.
 
-RETURN VALUE
-    HttpsServerObj() - An HTTPS server instance.
+METHOD: Server.handle(wait?: float) -> int
+    Run the handlers of the requests that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.
 
-ERRORS
-    ArgumentError - if called with fewer than 2 arguments.
-    (Not available unless OpenSSL support is compiled in.)
 
-SEE ALSO
-    Server
+METHOD: Server.listen(host: str, port: int) -> None
+    start, then handle requests until a handler calls stop(). Blocks.
+
+
+METHOD: Server.stop() -> None
+    Stop accepting connections. Safe to call from a handler; listen() then returns.
+
+
+METHOD: Server.port() -> int
+    The port the server listens on (0 before start).
+
+
+METHOD: Server.isRunning() -> bool
+    True between start and stop.
+
+
+METHOD: Server.isTls() -> bool
+    True for an HTTPS server.

@@ -1,0 +1,124 @@
+import Http
+import Crypto
+
+let hits = 0
+
+define function hello(req): {
+    hits = hits + 1
+    return "hello " + req.query["name"]
+}
+define function user(req): {
+    return Http.Json("{\"id\": \"" + req.params["id"] + "\", \"method\": \"" + req.method + "\"}")
+}
+define function echo(req): {
+    return {"status": 201, "body": req.body, "type": req.headers["content-type"], "headers": {"X-Len": string(length(req.body))}}
+}
+define function broken(_req): {
+    throw ValueError("handler bug")
+}
+define function nothing(_req): {
+    return None
+}
+define function moved(_req): {
+    return Http.Redirect("/hello?name=moved")
+}
+define function badReturn(_req): {
+    return 5
+}
+define function upload(req): {
+    return req.form["title"] + "|" + req.files["doc"]["filename"] + "|" + req.files["doc"]["content"]
+}
+define function auth(req): {
+    return req.headers["authorization"]
+}
+define function page(_req): {
+    return Http.Html("<h1>hi</h1>", 200)
+}
+
+define function plain(): {
+    let s = Http.Server()
+    s.Get("/hello", hello)
+    s.Get("/users/:id", user)
+    s.Delete("/users/:id", user)
+    s.Post("/echo", echo)
+    s.Put("/echo", echo)
+    s.Patch("/echo", echo)
+    s.Get("/broken", broken)
+    s.Get("/nothing", nothing)
+    s.Get("/moved", moved)
+    s.Get("/bad", badReturn)
+    s.Post("/upload", upload)
+    s.Get("/auth", auth)
+    s.Get("/page", page)
+    s.mount("/files", "site")
+    println(s.port(), s.isRunning(), s.isTls())
+    let port = s.start("127.0.0.1", 0)
+    let base = "http://127.0.0.1:" + string(port)
+    println(port > 0, s.port() === port, s.isRunning())
+
+    let r = Http.Get(base + "/hello?name=ada")
+    println(r.status, r.ok, r.body, r.headers["content-type"], r.header("Content-Type"), r.header("X-None", "absent"))
+    println(Http.Get(base + "/hello", {"query": {"name": "a b&c"}}).body, hits)
+    let u = Http.Get(base + "/users/42")
+    println(u.body, u.headers["content-type"], Http.Delete(base + "/users/7").body)
+    let e = Http.Post(base + "/echo", "{\"k\": 1}", "application/json")
+    println(e.status, e.ok, e.body, e.headers["content-type"], e.headers["x-len"])
+    println(Http.Put(base + "/echo", "put body").body, Http.Patch(base + "/echo", [104, 105]).body, Http.Post(base + "/echo").status)
+    println(Http.Get(base + "/broken").status, Http.Get(base + "/broken").body)
+    println(Http.Get(base + "/nothing").status, Http.Get(base + "/bad").status, Http.Get(base + "/nowhere").status, Http.Get(base + "/nowhere").ok)
+    println(Http.Get(base + "/moved").body, Http.Get(base + "/moved", {"follow": false}).status, Http.Get(base + "/moved", {"follow": false}).headers["location"])
+    println(Http.PostForm(base + "/upload", {"title": "report"}, {"doc": "upload.bin"}).body)
+    println(Http.Get(base + "/auth", {"token": "abc"}).body, Http.Get(base + "/auth", {"user": "u", "password": "p"}).body, Http.Get(base + "/auth", {"headers": {"Authorization": "Custom x"}}).body)
+    println(Http.Get(base + "/page").headers["content-type"], Http.Get(base + "/files/hello.txt").body.strip(), Http.Head(base + "/hello?name=h").body === "", Http.Request("get", base + "/hello?name=req").body)
+    let d = Http.Download(base + "/files/hello.txt", "saved.txt")
+    println(d.status, d.body === "", Crypto.HashFile("sha256", "saved.txt") === Crypto.HashFile("sha256", "site/hello.txt"))
+    println(Http.Get(base + "/hello?name=x").bytes())
+
+    s.stop()
+    println(s.isRunning())
+    try: { Http.Get(base + "/hello?name=x", {"timeout": 2}) } catch IOError as err do: { println("IOError:", err.message.startswith("Http.Get: request to http://127.0.0.1:")) }
+    s.close()
+    try: { s.start("127.0.0.1", 0) } catch Error as err do: { println(err.message) }
+}
+
+define function tls(): {
+    let caKey = Crypto.GenerateKeyPair("ec")
+    let ca = Crypto.CreateCertificate({"CN": "Test Root"}, caKey, caKey, 30, None, None, true)
+    let key = Crypto.GenerateKeyPair("ec")
+    let cert = Crypto.CreateCertificate({"CN": "localhost"}, key, caKey, 30, ca, ["localhost", "127.0.0.1"])
+    let s = Http.Server(cert.pem(), key.privatePem())
+    s.Get("/hello", hello)
+    let base = "https://127.0.0.1:" + string(s.start("127.0.0.1", 0))
+    println(s.isTls(), Http.Get(base + "/hello?name=tls", {"caPem": ca.pem()}).body)
+    try: { Http.Get(base + "/hello?name=x") } catch IOError as err do: { println("refused without the authority:", err.message.contains("certificate was not accepted")) }
+    println(Http.Get(base + "/hello?name=unchecked", {"verify": false}).body)
+    try: { Http.Server(cert.pem(), caKey.privatePem()) } catch Error as err do: { println(err.message) }
+    try: { Http.Server("junk", "junk") } catch Error as err do: { println(err.message) }
+    try: { Http.Server(cert.pem()) } catch Error as err do: { println(err.message) }
+}
+
+define function errors(): {
+    try: { Http.Get("ftp://x") } catch Error as err do: { println(err.message) }
+    try: { Http.Get("http://") } catch Error as err do: { println(err.message) }
+    try: { Http.Get("http://127.0.0.1:1/", {"timeout": 2}) } catch IOError as err do: { println("IOError:", err.message.startswith("Http.Get: request to http://127.0.0.1:1 failed")) }
+    try: { Http.Get("http://x", {"speed": 1}) } catch Error as err do: { println(err.message.startswith("Http.Get: unknown option \"speed\"")) }
+    try: { Http.Get("http://x", {"timeout": "soon"}) } catch Error as err do: { println(err.message) }
+    try: { Http.Get("http://x", {"timeout": 0}) } catch Error as err do: { println(err.message) }
+    try: { Http.PostForm("http://x", {"a": "b"}, {"f": "missing.bin"}) } catch Error as err do: { println(err.message) }
+    let s = Http.Server()
+    try: { s.Get("/x", 5) } catch Error as err do: { println(err.message) }
+    try: { s.start("127.0.0.1", 70000) } catch Error as err do: { println(err.message) }
+    try: { s.mount("/f", "no_such_folder") } catch Error as err do: { println(err.message) }
+    println(Http.EncodeUrl("a b&c/d?é"), Http.DecodeUrl(Http.EncodeUrl("a b&c/d?é")) === "a b&c/d?é")
+}
+
+define function stopper(_req): {
+    return "bye"
+}
+
+define function main(): {
+    plain()
+    tls()
+    errors()
+    println("handled in order, on this thread:", hits)
+}

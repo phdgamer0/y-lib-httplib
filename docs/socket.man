@@ -1,0 +1,145 @@
+.TH SOCKET 3 "" "y--" "y-- library"
+.SH NAME
+Socket \- TCP and UDP sockets. Data is a str (taken as its bytes) or a list of ints from 0 to 255.
+.SH SYNOPSIS
+import Socket
+.SH FUNCTION
+.B Socket.create(family: int, type: int, protocol?: int) \-> Socket
+.PP
+A new socket: family AF_INET or AF_INET6, type SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), protocol default 0.
+.SH FUNCTION
+.B Socket.tcp(host: str, port: int, timeout?: float) \-> Socket
+.PP
+A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout in seconds applies to later send and recv calls.
+.SH VALUE
+.B Socket.AF_INET: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.AF_INET6: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SOCK_STREAM: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SOCK_DGRAM: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SOCK_RAW: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.IPPROTO_TCP: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.IPPROTO_UDP: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SOL_SOCKET: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SO_REUSEADDR: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SO_BROADCAST: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SO_KEEPALIVE: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SO_RCVBUF: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.SO_SNDBUF: int
+.PP
+The system constant of the same name.
+.SH VALUE
+.B Socket.TCP_NODELAY: int
+.PP
+The system constant of the same name.
+.SH CLASS
+.B Socket.Socket
+.PP
+One socket. It is closed by close(), by `delete`, or when the last reference dies. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+.SH METHOD
+.B Socket.close() \-> None
+.PP
+Release the resource now. Safe to call twice.
+.SH METHOD
+.B Socket.closed() \-> bool
+.PP
+True once the resource was released.
+.SH METHOD
+.B Socket.bind(host: str, port: int) \-> None
+.PP
+Give the socket a local address. host "" means every interface; port 0 lets the system pick one (see localAddress).
+.SH METHOD
+.B Socket.listen(backlog?: int) \-> None
+.PP
+Wait for TCP connections (backlog default 16).
+.SH METHOD
+.B Socket.accept() \-> Socket
+.PP
+The next incoming TCP connection, as a new socket. Blocks until one arrives.
+.SH METHOD
+.B Socket.connect(host: str, port: int) \-> None
+.PP
+Connect to a remote address.
+.SH METHOD
+.B Socket.send(data: str | list[int]) \-> int
+.PP
+Send data; returns how many bytes were taken (may be fewer than given).
+.SH METHOD
+.B Socket.sendAll(data: str | list[int]) \-> None
+.PP
+Send all of the data, in as many pieces as it takes.
+.SH METHOD
+.B Socket.recv(size: int) \-> str
+.PP
+Up to size bytes as a str. "" means the other side closed the connection.
+.SH METHOD
+.B Socket.recvBytes(size: int) \-> list[int]
+.PP
+Up to size bytes as a list of ints. An empty list means the other side closed the connection.
+.SH METHOD
+.B Socket.sendTo(data: str | list[int], host: str, port: int) \-> int
+.PP
+Send one UDP datagram to an address.
+.SH METHOD
+.B Socket.recvFrom(size: int) \-> dict
+.PP
+One UDP datagram: {"data": str, "host": str, "port": int}.
+.SH METHOD
+.B Socket.setblocking(blocking: bool) \-> None
+.PP
+false: a call that would wait raises TimeoutError at once.
+.SH METHOD
+.B Socket.setTimeout(seconds: float) \-> None
+.PP
+recv, accept and send raise TimeoutError after this many seconds (0: wait for ever).
+.SH METHOD
+.B Socket.setsockopt(level: int, option: int, value: int) \-> None
+.PP
+Set an integer socket option, for example (SOL_SOCKET, SO_REUSEADDR, 1).
+.SH METHOD
+.B Socket.shutdown() \-> None
+.PP
+Tell the other side that no more data will be sent; data can still be received.
+.SH METHOD
+.B Socket.localAddress() \-> dict
+.PP
+This end's {"host", "port"}.
+.SH METHOD
+.B Socket.peerAddress() \-> dict
+.PP
+The other end's {"host", "port"}.
