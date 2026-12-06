@@ -1,0 +1,22 @@
+127.0.0.1 true
+127.0.0.1 true
+4 ping
+[112, 111, 110, 103]
+a longer  message
+timeout: Socket.Socket.recv: cannot receive: nothing arrived in time
+would block
+true
+true
+Socket is closed
+by name
+refused: true
+8
+datagram 127.0.0.1 true
+3
+true
+Socket.Socket.bind: port must be from 0 to 65535, got 99999
+Socket.Socket.recv: size must be from 1 to 67108864, got 0
+Socket.Socket.send: argument 1 'data' must be str | list[int], got int
+true
+Socket.Socket.sendAll: every element must be an int from 0 to 255
+::1

@@ -1,0 +1,146 @@
+MODULE: Socket
+PURPOSE: TCP and UDP sockets. Data is a str (taken as its bytes) or a list of ints from 0 to 255.
+
+Import:
+    import Socket
+    import * from Socket
+
+----------------------------------------------------------------------------
+FUNCTION: Socket.create(family: int, type: int, protocol?: int) -> Socket
+    A new socket: family AF_INET or AF_INET6, type SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), protocol default 0.
+
+----------------------------------------------------------------------------
+FUNCTION: Socket.tcp(host: str, port: int, timeout?: float) -> Socket
+    A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout in seconds applies to later send and recv calls.
+
+----------------------------------------------------------------------------
+VALUE: Socket.AF_INET: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.AF_INET6: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SOCK_STREAM: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SOCK_DGRAM: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SOCK_RAW: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.IPPROTO_TCP: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.IPPROTO_UDP: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SOL_SOCKET: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SO_REUSEADDR: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SO_BROADCAST: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SO_KEEPALIVE: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SO_RCVBUF: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.SO_SNDBUF: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+VALUE: Socket.TCP_NODELAY: int
+    The system constant of the same name.
+
+----------------------------------------------------------------------------
+CLASS: Socket.Socket
+    One socket. It is closed by close(), by `delete`, or when the last reference dies. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: Socket.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: Socket.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: Socket.bind(host: str, port: int) -> None
+    Give the socket a local address. host "" means every interface; port 0 lets the system pick one (see localAddress).
+
+
+METHOD: Socket.listen(backlog?: int) -> None
+    Wait for TCP connections (backlog default 16).
+
+
+METHOD: Socket.accept() -> Socket
+    The next incoming TCP connection, as a new socket. Blocks until one arrives.
+
+
+METHOD: Socket.connect(host: str, port: int) -> None
+    Connect to a remote address.
+
+
+METHOD: Socket.send(data: str | list[int]) -> int
+    Send data; returns how many bytes were taken (may be fewer than given).
+
+
+METHOD: Socket.sendAll(data: str | list[int]) -> None
+    Send all of the data, in as many pieces as it takes.
+
+
+METHOD: Socket.recv(size: int) -> str
+    Up to size bytes as a str. "" means the other side closed the connection.
+
+
+METHOD: Socket.recvBytes(size: int) -> list[int]
+    Up to size bytes as a list of ints. An empty list means the other side closed the connection.
+
+
+METHOD: Socket.sendTo(data: str | list[int], host: str, port: int) -> int
+    Send one UDP datagram to an address.
+
+
+METHOD: Socket.recvFrom(size: int) -> dict
+    One UDP datagram: {"data": str, "host": str, "port": int}.
+
+
+METHOD: Socket.setblocking(blocking: bool) -> None
+    false: a call that would wait raises TimeoutError at once.
+
+
+METHOD: Socket.setTimeout(seconds: float) -> None
+    recv, accept and send raise TimeoutError after this many seconds (0: wait for ever).
+
+
+METHOD: Socket.setsockopt(level: int, option: int, value: int) -> None
+    Set an integer socket option, for example (SOL_SOCKET, SO_REUSEADDR, 1).
+
+
+METHOD: Socket.shutdown() -> None
+    Tell the other side that no more data will be sent; data can still be received.
+
+
+METHOD: Socket.localAddress() -> dict
+    This end's {"host", "port"}.
+
+
+METHOD: Socket.peerAddress() -> dict
+    The other end's {"host", "port"}.

@@ -1,210 +1,458 @@
 MODULE: Http
-PURPOSE: HTTP client functions (GET, POST, PUT, DELETE) and an HTTP/HTTPS
-         server using the cpp-httplib library.
+PURPOSE: HTTP and HTTPS client and server (cpp-httplib). A server's handlers run on the thread of the program, one at a time.
 
-HTTP responses are returned as HttpResponse instances with fields:
-    status (int())   - HTTP status code (e.g. 200, 404).
-    body   (string())- Response body text.
-
-When the request fails entirely (network error), none() is returned
-instead of an HttpResponse.
-
-HTTPS support requires the library to be compiled with OpenSSL
-(CPPHTTPLIB_OPENSSL_SUPPORT).  Attempting HTTPS without OpenSSL raises
-RuntimeError.
-
-Import examples:
+Import:
     import Http
-    from Http import Get, Post
+    import * from Http
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Get - Http module
+----------------------------------------------------------------------------
+FUNCTION: Http.Request(method: str, url: str, options?: dict) -> Response
+    Send any request ("GET", "POST", "PROPFIND", ...). Raises IOError when there is no connection and TimeoutError when no answer comes; a 404 or 500 is a normal Response. options is a dict; connection: "timeout" (seconds per step, default 30), "maxTime" (seconds for the whole request), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "certFile" + "keyFile" or "certPem" + "keyPem" (client certificate), "user" + "password" (basic auth; with "digest": true digest auth), "token" (bearer auth), "proxy": "host:port" with "proxyUser" + "proxyPassword" or "proxyToken", "compress" (compress the request body), "decompress" (default true), "interface" (local network interface), "family" (4 or 6), "hostMap" (dict from host name to address), "noDelay", "keepAlive", "maxBody" (largest accepted answer in bytes), "pathEncode"; per request: "headers" (dict), "query" (dict, added to the url), "body", "type".
 
-SYNOPSIS
-    HttpResponse() Get(url: string(), path: string())
+----------------------------------------------------------------------------
+FUNCTION: Http.Get(url: str, options?: dict) -> Response
+    GET a url. See Request for the options.
 
-DESCRIPTION
-    Performs an HTTP GET request.  url is the server base URL (including
-    protocol, host, and optional port), path is the resource path on the
-    server.
+----------------------------------------------------------------------------
+FUNCTION: Http.Head(url: str, options?: dict) -> Response
+    HEAD a url. See Request for the options.
 
-    For HTTPS URLs (starting with "https://"), the host is extracted by
-    stripping the "https://" prefix and used to create an SSLClient with
-    server certificate verification disabled.
+----------------------------------------------------------------------------
+FUNCTION: Http.Delete(url: str, options?: dict) -> Response
+    DELETE a url. See Request for the options.
 
-    For HTTP, a plain Client is used with url as the base.
+----------------------------------------------------------------------------
+FUNCTION: Http.Options(url: str, options?: dict) -> Response
+    OPTIONS a url. See Request for the options.
 
-ARGUMENTS
-    url  (string()) - Server base URL, e.g. "http://example.com" or
-                      "https://api.example.com".
-    path (string()) - Request path, e.g. "/index.html" or "/api/data".
+----------------------------------------------------------------------------
+FUNCTION: Http.Post(url: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    POST a body to a url. type is the content type (default "text/plain; charset=utf-8"; for JSON pass "application/json"). See Request for the options.
 
-RETURN VALUE
-    HttpResponse() - Instance with fields status (int) and body (string).
-    none()         - If the request fails entirely.
+----------------------------------------------------------------------------
+FUNCTION: Http.Put(url: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PUT a body to a url. type is the content type (default "text/plain; charset=utf-8"; for JSON pass "application/json"). See Request for the options.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 2.
-    RuntimeError  - if HTTPS is requested but OpenSSL is not compiled in.
+----------------------------------------------------------------------------
+FUNCTION: Http.Patch(url: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PATCH a body to a url. type is the content type (default "text/plain; charset=utf-8"; for JSON pass "application/json"). See Request for the options.
 
-EXAMPLES
-    res = Get("http://example.com", "/")
-    res.status  -> 200
-    res.body    -> "<!DOCTYPE html>..."
+----------------------------------------------------------------------------
+FUNCTION: Http.PostForm(url: str, fields: dict, files?: dict, options?: dict) -> Response
+    POST a multipart form. fields is a dict from name to text; files is a dict from name to a path of a file to upload.
 
-SEE ALSO
-    Post, Put, Delete, Server
+----------------------------------------------------------------------------
+FUNCTION: Http.Download(url: str, path: str, options?: dict) -> Response
+    GET a url and write the body to a file as it arrives (the Response's body is then empty).
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Post - Http module
+----------------------------------------------------------------------------
+FUNCTION: Http.EncodeUrl(text: str) -> str
+    Percent-encode a text for use inside a url (one path part or one query value).
 
-SYNOPSIS
-    HttpResponse() Post(url: string(), path: string(), body: string(),
-                        contentType: string())
+----------------------------------------------------------------------------
+FUNCTION: Http.DecodeUrl(text: str) -> str
+    The reverse of EncodeUrl.
 
-DESCRIPTION
-    Performs an HTTP POST request with the given body and content type.
+----------------------------------------------------------------------------
+FUNCTION: Http.Range(first: int, last?: int) -> str
+    The value of a Range header for bytes first to last (to the end when last is absent; a negative first means the last -first bytes). Use it as {"headers": {"Range": Http.Range(0, 99)}}; the answer has status 206.
 
-ARGUMENTS
-    url         (string()) - Server base URL.
-    path        (string()) - Request path.
-    body        (string()) - Request body.
-    contentType (string()) - MIME type, e.g. "application/json".
+----------------------------------------------------------------------------
+FUNCTION: Http.Features() -> list[str]
+    What this build of the library can do: "tls", and the compressions "gzip", "brotli", "zstd".
 
-RETURN VALUE
-    HttpResponse() or none() on total failure.
+----------------------------------------------------------------------------
+FUNCTION: Http.Stream(url: str, options?: dict, method?: str) -> ResponseStream
+    Send a request (default GET) and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 4.
-    RuntimeError  - for HTTPS without OpenSSL.
+----------------------------------------------------------------------------
+FUNCTION: Http.Events(url: str, options?: dict, reconnect?: bool) -> EventStream
+    Open a stream of server-sent events (text/event-stream). With reconnect true, a stream that ends is opened again from the last event id.
 
-EXAMPLES
-    res = Post("http://api.example.com", "/data",
-               "{\"key\": 1}", "application/json")
+----------------------------------------------------------------------------
+FUNCTION: Http.Json(text: str, status?: int) -> dict
+    A handler result: JSON text with content type application/json.
 
-SEE ALSO
-    Get, Put, Delete
+----------------------------------------------------------------------------
+FUNCTION: Http.Html(text: str, status?: int) -> dict
+    A handler result: an HTML page.
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Put - Http module
+----------------------------------------------------------------------------
+FUNCTION: Http.Redirect(url: str, status?: int) -> dict
+    A handler result: send the client to another url (status default 302).
 
-SYNOPSIS
-    HttpResponse() Put(url: string(), path: string(), body: string(),
-                       contentType: string())
+----------------------------------------------------------------------------
+FUNCTION: Http.File(path: str, type?: str) -> dict
+    A handler result: the content of a file, sent without loading it into the program. The content type comes from the extension unless type is given.
 
-DESCRIPTION
-    Performs an HTTP PUT request.  Arguments and return value are identical
-    to Post.
+----------------------------------------------------------------------------
+FUNCTION: Http.StreamReply(next: function, type?: str) -> dict
+    A handler result whose body is made piece by piece: next() is called again and again and returns a str or list[int]; None or "" ends the body. The pieces are sent as they are made (chunked).
 
-ARGUMENTS
-    url         (string()) - Server base URL.
-    path        (string()) - Request path.
-    body        (string()) - Request body.
-    contentType (string()) - MIME type.
+----------------------------------------------------------------------------
+FUNCTION: Http.EventsReply(next: function) -> dict
+    A handler result that is a stream of server-sent events: next() returns the text of the next event (see Event), or None to end.
 
-RETURN VALUE
-    HttpResponse() or none() on total failure.
+----------------------------------------------------------------------------
+FUNCTION: Http.Event(data: str, event?: str, id?: str) -> str
+    The text of one server-sent event, for a function given to EventsReply.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 4.
-    RuntimeError  - for HTTPS without OpenSSL.
+----------------------------------------------------------------------------
+FUNCTION: Http.WebSocket(url: str, options?: dict) -> WebSocketClient
+    Connect to a WebSocket server ("ws://host/path" or "wss://host/path"). options: "headers" (dict; "Sec-WebSocket-Protocol" asks for sub-protocols), "timeout" (seconds read() waits, default 300), "ping" (seconds between pings), "verify" (default true), "caFile", "caPem". With verify on, connect by host name: the underlying library does not match a certificate against an IP address here.
 
-EXAMPLES
-    Put("http://api.example.com", "/item/1", "data", "text/plain")
+----------------------------------------------------------------------------
+CLASS: Http.Response
+    The answer to a request. Fields: status (int), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case).
 
-SEE ALSO
-    Get, Post, Delete
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Delete - Http module
+METHOD: Response.bytes() -> list[int]
+    The body as bytes, for content that is not text.
 
-SYNOPSIS
-    HttpResponse() Delete(url: string(), path: string())
 
-DESCRIPTION
-    Performs an HTTP DELETE request.
+METHOD: Response.header(name: str, fallback?: str) -> str
+    One header, by name in any case; fallback (default "") when it is absent.
 
-ARGUMENTS
-    url  (string()) - Server base URL.
-    path (string()) - Request path.
+----------------------------------------------------------------------------
+CLASS: Http.Client
+    A connection to one server that stays open between requests, with its options set once. Paths are given without the host: client.Get("/items"). Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
-RETURN VALUE
-    HttpResponse() or none() on total failure.
 
-ERRORS
-    ArgumentError - if called with any number of arguments other than 2.
-    RuntimeError  - for HTTPS without OpenSSL.
+CONSTRUCTOR: Http.Client(baseUrl: str, options?: dict) -> Client
+    baseUrl is "http://host" or "https://host:port". "headers" here are sent with every request. options is a dict; connection: "timeout" (seconds per step, default 30), "maxTime" (seconds for the whole request), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "certFile" + "keyFile" or "certPem" + "keyPem" (client certificate), "user" + "password" (basic auth; with "digest": true digest auth), "token" (bearer auth), "proxy": "host:port" with "proxyUser" + "proxyPassword" or "proxyToken", "compress" (compress the request body), "decompress" (default true), "interface" (local network interface), "family" (4 or 6), "hostMap" (dict from host name to address), "noDelay", "keepAlive", "maxBody" (largest accepted answer in bytes), "pathEncode"; per request: "headers" (dict), "query" (dict, added to the url), "body", "type".
 
-EXAMPLES
-    Delete("http://api.example.com", "/item/1")
 
-SEE ALSO
-    Get, Post, Put
+METHOD: Client.close() -> None
+    Release the resource now. Safe to call twice.
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    Server - Http module
 
-SYNOPSIS
-    HttpServerObj() Server()
+METHOD: Client.closed() -> bool
+    True once the resource was released.
 
-DESCRIPTION
-    Creates a new HTTP server object wrapping a httplib::Server instance
-    allocated on the heap.  The returned HttpServerObj has the following
-    methods:
-        Get(path, lambda)              - Register a GET route handler.
-        Post(path, lambda)             - Register a POST route handler.
-        set_mount_point(mount, dir)    - Serve static files from dir at mount.
-        listen(host, port)             - Start listening (blocks).
 
-    Route handlers (Get/Post) receive the request body as a string argument
-    via the lambda.  If the lambda returns a string, it is sent as the
-    response body with content type "application/json".  Otherwise "Success"
-    is sent.  Exceptions in the handler result in a 500 response.
+METHOD: Client.Request(method: str, path: str, options?: dict) -> Response
+    Send any request on this connection. A call's options are "headers", "query", "body", "type".
 
-ARGUMENTS
-    (none)
 
-RETURN VALUE
-    HttpServerObj() - An HTTP server instance.
+METHOD: Client.Get(path: str, options?: dict) -> Response
+    GET a path on this connection.
 
-ERRORS
-    None.
 
-EXAMPLES
-    svr = Http.Server()
-    svr.Get("/hello", fn(body) { return "\"hello world\"" })
-    svr.listen("0.0.0.0", 8080)
+METHOD: Client.Head(path: str, options?: dict) -> Response
+    HEAD a path on this connection.
 
-SEE ALSO
-    Get, Post, Put, Delete
 
-────────────────────────────────────────────────────────────────────────────
-NAME
-    SSLServer - Http module
+METHOD: Client.Delete(path: str, options?: dict) -> Response
+    DELETE a path on this connection.
 
-SYNOPSIS
-    HttpsServerObj() SSLServer(certPath: string(), keyPath: string())
 
-DESCRIPTION
-    Creates an HTTPS server object.  Only available when the library is
-    compiled with CPPHTTPLIB_OPENSSL_SUPPORT.  Has the same methods as
-    the plain Server.
+METHOD: Client.Options(path: str, options?: dict) -> Response
+    OPTIONS a path on this connection.
 
-ARGUMENTS
-    certPath (string()) - Path to the SSL certificate file.
-    keyPath  (string()) - Path to the SSL private key file.
 
-RETURN VALUE
-    HttpsServerObj() - An HTTPS server instance.
+METHOD: Client.Post(path: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    POST a body to a path on this connection.
 
-ERRORS
-    ArgumentError - if called with fewer than 2 arguments.
-    (Not available unless OpenSSL support is compiled in.)
 
-SEE ALSO
-    Server
+METHOD: Client.Put(path: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PUT a body to a path on this connection.
+
+
+METHOD: Client.Patch(path: str, body?: str | list[int], type?: str, options?: dict) -> Response
+    PATCH a body to a path on this connection.
+
+
+METHOD: Client.PostForm(path: str, fields: dict, files?: dict, options?: dict) -> Response
+    POST a multipart form on this connection.
+
+
+METHOD: Client.Download(path: str, file: str, options?: dict) -> Response
+    GET a path and write the body to a file as it arrives.
+
+
+METHOD: Client.isConnected() -> bool
+    True while the connection of the last request is still open.
+
+
+METHOD: Client.host() -> str
+    The server's host name.
+
+
+METHOD: Client.port() -> int
+    The server's port.
+
+----------------------------------------------------------------------------
+CLASS: Http.ResponseStream
+    The answer to a request whose body is read piece by piece. Fields: status, ok, headers. Made by Http.Stream. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: ResponseStream.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: ResponseStream.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: ResponseStream.read(size?: int) -> str
+    The next piece of the body, up to size bytes (default 8192). "" at the end.
+
+
+METHOD: ResponseStream.readBytes(size?: int) -> list[int]
+    The next piece of the body as bytes. An empty list at the end.
+
+
+METHOD: ResponseStream.readAll() -> str
+    The rest of the body.
+
+
+METHOD: ResponseStream.ended() -> bool
+    True once the whole body was read.
+
+----------------------------------------------------------------------------
+CLASS: Http.EventStream
+    Server-sent events from a url. Fields: status, ok, headers. Made by Http.Events. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: EventStream.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: EventStream.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: EventStream.next() -> dict
+    The next event: {"event": str ("message" unless the server names one), "data": str, "id": str}. None when the stream has ended. Waits for an event; raises TimeoutError after the "timeout" option.
+
+
+METHOD: EventStream.lastId() -> str
+    The id of the last event received.
+
+----------------------------------------------------------------------------
+CLASS: Http.ServerRequest
+    What a handler receives. Fields: method, path, body (str), headers (dict, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), form and files (multipart: files maps a name to {"filename", "type", "content"}), remote (the client's address), remotePort, sni (the host name the TLS client asked for), clientCert (None, or {"name", "issuer", "serial", "names"} of the client's certificate).
+
+----------------------------------------------------------------------------
+CLASS: Http.Server
+    An HTTP or HTTPS server. Handlers are y-- functions that take a ServerRequest and return a str (sent as text/plain), None (204), or a dict with "status", "body", "type", "headers" (see Json, Html, Redirect, File, StreamReply, EventsReply). They run on the program's thread, one at a time, so they may use any variable. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+CONSTRUCTOR: Http.Server(certPem?: str, keyPem?: str, clientCaPem?: str) -> Server
+    A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server. With clientCaPem every client must show a certificate signed by that authority (mutual TLS).
+
+
+METHOD: Server.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: Server.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: Server.Get(pattern: str, handler: function) -> None
+    Answer GET requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+
+
+METHOD: Server.Post(pattern: str, handler: function) -> None
+    Answer POST requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+
+
+METHOD: Server.Put(pattern: str, handler: function) -> None
+    Answer PUT requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+
+
+METHOD: Server.Patch(pattern: str, handler: function) -> None
+    Answer PATCH requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+
+
+METHOD: Server.Delete(pattern: str, handler: function) -> None
+    Answer DELETE requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+
+
+METHOD: Server.Options(pattern: str, handler: function) -> None
+    Answer OPTIONS requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+
+
+METHOD: Server.before(handler: function) -> None
+    Run a function for every request before a route is looked up (for login checks, CORS, redirects). It takes the ServerRequest; None lets the request go on, anything else is the reply.
+
+
+METHOD: Server.beforeHandler(handler: function) -> None
+    Like before, but it runs only when a route matched, just before its handler.
+
+
+METHOD: Server.onError(handler: function) -> None
+    Run a function for every answer with status 400 or more (no route, a failed handler, a too large body). It takes the ServerRequest and the status and returns the page to send (a str or a reply dict); None keeps the plain answer.
+
+
+METHOD: Server.after(handler: function) -> None
+    Run a function after the handler of every request. It takes the ServerRequest and the status; a dict with "headers" (and "status") is added to the answer, None changes nothing.
+
+
+METHOD: Server.onFile(handler: function) -> None
+    Run a function when a file of a mounted folder is sent. It takes the ServerRequest and the status; a dict with "headers" is added to the answer (for example Cache-Control).
+
+
+METHOD: Server.onLog(handler: function) -> None
+    Run a function after every answered request, for an access log. It takes the ServerRequest and the status.
+
+
+METHOD: Server.onLogUncompressed(handler: function) -> None
+    Like onLog, but it runs before the answer is compressed.
+
+
+METHOD: Server.onNetworkError(handler: function) -> None
+    Run a function when a connection fails below HTTP (a broken read, a bad TLS handshake). It takes a str that says what failed.
+
+
+METHOD: Server.onExpectContinue(handler: function) -> None
+    Run a function when a client asks "Expect: 100-continue" before it sends a large body. It takes the ServerRequest and returns the status: 100 to accept the body, or for example 417 or 413 to refuse.
+
+
+METHOD: Server.mount(urlPrefix: str, folder: str, headers?: dict) -> None
+    Serve the files of a folder under a url prefix ("/" for the whole site). headers are added to every file's answer.
+
+
+METHOD: Server.unmount(urlPrefix: str) -> bool
+    Stop serving a mounted folder. False when nothing was mounted there.
+
+
+METHOD: Server.mimeType(extension: str, type: str) -> None
+    The content type for files with an extension (without the dot), for example ("wasm", "application/wasm").
+
+
+METHOD: Server.defaultMimeType(type: str) -> None
+    The content type for files with an unknown extension (default application/octet-stream).
+
+
+METHOD: Server.defaultHeaders(headers: dict) -> None
+    Headers added to every answer.
+
+
+METHOD: Server.maxBody(bytes: int) -> None
+    Refuse request bodies larger than this with status 413.
+
+
+METHOD: Server.keepAlive(maxRequests: int, idleSeconds: int) -> None
+    How many requests one connection may carry, and how long it may stay idle between them.
+
+
+METHOD: Server.timeouts(readSeconds: float, writeSeconds: float, idleSeconds?: float) -> None
+    How long the server waits for a client to send, to take data, and (idleSeconds) between checks of an idle connection.
+
+
+METHOD: Server.noDelay(on: bool) -> None
+    Send small pieces at once instead of collecting them (TCP_NODELAY).
+
+
+METHOD: Server.family(version: int, ipv6Only?: bool) -> None
+    Listen with IPv4 (4) or IPv6 (6). With ipv6Only true an IPv6 server does not also take IPv4 clients.
+
+
+METHOD: Server.trustedProxies(addresses: list[str]) -> None
+    Addresses of reverse proxies in front of the server: for requests from them, request.remote is the client named in X-Forwarded-For.
+
+
+METHOD: Server.start(host: str, port: int) -> int
+    Begin to accept connections and return the port (port 0 picks a free one). Requests wait until the program calls handle() or makes a request of its own.
+
+
+METHOD: Server.handle(wait?: float) -> int
+    Run the functions of the requests and events that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.
+
+
+METHOD: Server.listen(host: str, port: int) -> None
+    start, then handle requests until a handler calls stop(). Blocks.
+
+
+METHOD: Server.stop() -> None
+    Stop accepting connections. Safe to call from a handler; listen() then returns.
+
+
+METHOD: Server.port() -> int
+    The port the server listens on (0 before start).
+
+
+METHOD: Server.isRunning() -> bool
+    True between start and stop.
+
+
+METHOD: Server.isTls() -> bool
+    True for an HTTPS server.
+
+
+METHOD: Server.WebSocket(pattern: str, handler: function, protocols?: list[str]) -> None
+    Accept WebSocket connections on a path. handler(connection, event, data) runs on the program's thread: event is "open" (data ""), "text" (data is a str), "binary" (data is a list[int]) or "close" (data ""). protocols are the sub-protocols the server accepts; the first one the client also offers is chosen.
+
+
+METHOD: Server.webSocketPing(seconds: int) -> None
+    How often the server pings its WebSocket clients to keep the connections alive (0: never).
+
+
+METHOD: Server.connections() -> list[WebSocketConnection]
+    The WebSocket connections that are open now, for sending one message to all of them.
+
+----------------------------------------------------------------------------
+CLASS: Http.WebSocketConnection
+    One client connected to a WebSocket route of a Server. Field: request (the ServerRequest that opened it). Given to the route's handler. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: WebSocketConnection.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: WebSocketConnection.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: WebSocketConnection.send(text: str) -> None
+    Send a text message to this client.
+
+
+METHOD: WebSocketConnection.sendBytes(data: list[int]) -> None
+    Send a binary message to this client.
+
+
+METHOD: WebSocketConnection.end(code?: int, reason?: str) -> None
+    Close the connection from the server's side (code default 1000, normal). The handler then gets the "close" event.
+
+
+METHOD: WebSocketConnection.isOpen() -> bool
+    True while the client is connected.
+
+----------------------------------------------------------------------------
+CLASS: Http.WebSocketClient
+    A WebSocket connection to a server. Made by Http.WebSocket. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+METHOD: WebSocketClient.close() -> None
+    Release the resource now. Safe to call twice.
+
+
+METHOD: WebSocketClient.closed() -> bool
+    True once the resource was released.
+
+
+METHOD: WebSocketClient.send(text: str) -> None
+    Send a text message.
+
+
+METHOD: WebSocketClient.sendBytes(data: list[int]) -> None
+    Send a binary message.
+
+
+METHOD: WebSocketClient.read() -> dict
+    Wait for the next message: {"type": "text", "data": str} or {"type": "binary", "data": list[int]}. None when the connection has closed. Raises TimeoutError when nothing arrives within the "timeout" option.
+
+
+METHOD: WebSocketClient.end(code?: int, reason?: str) -> None
+    Close the connection (code default 1000, normal).
+
+
+METHOD: WebSocketClient.isOpen() -> bool
+    True while the connection is open.
+
+
+METHOD: WebSocketClient.protocol() -> str
+    The sub-protocol the server chose, or "".

@@ -1,0 +1,71 @@
+import Socket
+
+define function tcp(): {
+    let server = Socket.create(Socket.AF_INET, Socket.SOCK_STREAM)
+    server.setsockopt(Socket.SOL_SOCKET, Socket.SO_REUSEADDR, 1)
+    server.bind("127.0.0.1", 0)
+    server.listen()
+    let port = server.localAddress()["port"]
+    println(server.localAddress()["host"], port > 0)
+
+    let client = Socket.tcp("127.0.0.1", port, 2.0)
+    let conn = server.accept()
+    println(conn.peerAddress()["host"], client.peerAddress()["port"] === port)
+    println(client.send("ping"), conn.recv(100))
+    conn.sendAll([112, 111, 110, 103])
+    println(client.recvBytes(100))
+    client.sendAll("a longer message")
+    println(conn.recv(8), conn.recv(100))
+    client.setTimeout(0.1)
+    try: { client.recv(10) } catch TimeoutError as e do: { println("timeout:", e.message) }
+    client.setblocking(false)
+    try: { client.recv(10) } catch TimeoutError as _e do: { println("would block") }
+    conn.shutdown()
+    client.setblocking(true)
+    println(client.recv(10) === "")
+    conn.close()
+    client.close()
+    println(client.closed())
+    try: { client.send("x") } catch Error as e do: { println(e.message) }
+
+    let c2 = Socket.create(Socket.AF_INET, Socket.SOCK_STREAM)
+    c2.connect("localhost", port)
+    let conn2 = server.accept()
+    c2.sendAll("by name")
+    println(conn2.recv(100))
+    server.close()
+    try: { Socket.tcp("127.0.0.1", port, 1.0) } catch IOError as e do: { println("refused:", e.message.startswith("Socket.tcp: cannot connect to 127.0.0.1:")) }
+}
+
+define function udp(): {
+    let a = Socket.create(Socket.AF_INET, Socket.SOCK_DGRAM)
+    let b = Socket.create(Socket.AF_INET, Socket.SOCK_DGRAM)
+    a.bind("127.0.0.1", 0)
+    b.bind("127.0.0.1", 0)
+    let pa = a.localAddress()["port"]
+    let pb = b.localAddress()["port"]
+    println(b.sendTo("datagram", "127.0.0.1", pa))
+    let got = a.recvFrom(1500)
+    println(got["data"], got["host"], got["port"] === pb)
+    a.sendTo([1, 2, 3], got["host"], got["port"])
+    println(length(b.recvFrom(1500)["data"]))
+}
+
+define function errors(): {
+    try: { Socket.tcp("no-such-host.invalid", 80) } catch IOError as e do: { println(e.message.startswith("Socket.tcp: cannot find the address 'no-such-host.invalid'")) }
+    let s = Socket.create(Socket.AF_INET, Socket.SOCK_STREAM)
+    try: { s.bind("127.0.0.1", 99999) } catch Error as e do: { println(e.message) }
+    try: { s.recv(0) } catch Error as e do: { println(e.message) }
+    try: { s.send(5) } catch Error as e do: { println(e.message) }
+    try: { s.peerAddress() } catch IOError as e do: { println(e.message.startswith("Socket.Socket.peerAddress: the socket is not connected")) }
+    try: { s.sendAll([1, 999]) } catch Error as e do: { println(e.message) }
+    let v6 = Socket.create(Socket.AF_INET6, Socket.SOCK_STREAM)
+    v6.bind("::1", 0)
+    println(v6.localAddress()["host"])
+}
+
+define function main(): {
+    tcp()
+    udp()
+    errors()
+}
