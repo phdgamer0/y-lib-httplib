@@ -1,76 +1,96 @@
 .TH SOCKET 3 "" "y--" "y-- library"
 .SH NAME
-Socket \- TCP and UDP sockets. Data is a str (taken as its bytes) or a list of ints from 0 to 255.
+Socket \- TCP, UDP and Unix\-domain sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.
 .SH SYNOPSIS
 import Socket
 .SH FUNCTION
-.B Socket.create(family: int, type: int, protocol?: int) \-> Socket
+.B Socket.resolve(host: str, port?: int, family?: Family, type?: Type) \-> list[Address]
 .PP
-A new socket: family AF_INET or AF_INET6, type SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), protocol default 0.
+Look a host name up: every address it has, as Address objects (family default UNSPEC: IPv4 and IPv6; type default STREAM).
 .SH FUNCTION
-.B Socket.tcp(host: str, port: int, timeout?: float) \-> Socket
+.B Socket.reverse_lookup(address: str) \-> str
 .PP
-A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout in seconds applies to later send and recv calls.
-.SH VALUE
-.B Socket.AF_INET: int
+The host name of an IP address (raises IOError when there is none).
+.SH FUNCTION
+.B Socket.get_host_name() \-> str
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.AF_INET6: int
+The name of this machine.
+.SH FUNCTION
+.B Socket.is_ip_address(text: str) \-> bool
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SOCK_STREAM: int
+True when the text is an IPv4 or IPv6 address (not a host name).
+.SH FUNCTION
+.B Socket.select(readable: list[Socket], writable?: list[Socket], errors?: list[Socket], timeout?: float) \-> list[list[Socket]]
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SOCK_DGRAM: int
+Wait until a socket of the first list can be read (or accepted from, or has hung up), a socket of the second can be written, or a socket of the third has an error. Returns [readable, writable, errors], each the sockets that are ready. Without timeout it waits for ever; with 0 it only looks.
+.SH ENUM
+.B Socket.Family
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SOCK_RAW: int
+Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; not on Windows), UNSPEC (either; only for resolve). Members: INET = 2, INET6 = 10, UNSPEC = 0, UNIX = 1
+.SH ENUM
+.B Socket.Type
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.IPPROTO_TCP: int
+Socket types: STREAM (TCP), DGRAM (UDP), RAW. Members: STREAM = 1, DGRAM = 2, RAW = 3
+.SH ENUM
+.B Socket.Protocol
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.IPPROTO_UDP: int
+Protocols for Socket(...): DEFAULT (the usual one for the type), TCP, UDP, ICMP, ICMPV6. Members: DEFAULT = 0, TCP = 6, UDP = 17, ICMP = 1, ICMPV6 = 58
+.SH ENUM
+.B Socket.Shutdown
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SOL_SOCKET: int
+What shutdown() ends: READ, WRITE or BOTH. Members: READ = 0, WRITE = 1, BOTH = 2
+.SH ENUM
+.B Socket.MessageFlag
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SO_REUSEADDR: int
+Flags for send and recv, given one after another: PEEK (look without taking), WAIT_ALL, DONT_WAIT, OOB (out\-of\-band data), TRUNC. Members: PEEK = 2, OOB = 1, WAIT_ALL = 256, DONT_WAIT = 64, TRUNC = 32
+.SH ENUM
+.B Socket.Option
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SO_BROADCAST: int
+Socket options for set_option and get_option. ERROR (the pending error, then cleared) and TYPE can only be read. Members: REUSE_ADDR = 65538, REUSE_PORT = 65551, BROADCAST = 65542, KEEP_ALIVE = 65545, OOB_INLINE = 65546, RCV_BUF = 65544, SND_BUF = 65543, ERROR = 65540, TYPE = 65539, TCP_NODELAY = 393217, TCP_KEEP_IDLE = 393220, TCP_KEEP_INTERVAL = 393221, TCP_KEEP_COUNT = 393222, IP_TTL = 2, IP_MULTICAST_TTL = 33, IP_MULTICAST_LOOP = 34, IPV6_V6ONLY = 2687002, IPV6_MULTICAST_HOPS = 2686994
+.SH CLASS
+.B Socket.Address
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SO_KEEPALIVE: int
+A network address: the fields host (a name or an IP address; for a Unix socket the path) and port (int).
+.SH CONSTRUCTOR
+.B Socket.Address(host: str, port?: int) \-> Address
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SO_RCVBUF: int
+Address("127.0.0.1", 8080). port defaults to 0.
+.SH METHOD
+.B Address.to_str() \-> str
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.SO_SNDBUF: int
+"host:port" ("[host]:port" for an IPv6 address).
+.SH CLASS
+.B Socket.Datagram
 .PP
-The system constant of the same name.
-.SH VALUE
-.B Socket.TCP_NODELAY: int
+One UDP datagram received: the fields data (str) and address (the sender's Address).
+.SH METHOD
+.B Datagram.bytes() \-> list[int]
 .PP
-The system constant of the same name.
+The data as bytes.
 .SH CLASS
 .B Socket.Socket
 .PP
-One socket. It is closed by close(), by `delete`, or when the last reference dies. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready\-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls wait until done; set_timeout makes them raise TimeoutError instead, set_blocking(false) makes them return or raise at once. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+.SH CONSTRUCTOR
+.B Socket.Socket(family: Family, type: Type, protocol?: Protocol) \-> Socket
+.PP
+A new socket: family INET or INET6 (or UNIX), type STREAM (TCP) or DGRAM (UDP).
+.SH STATIC
+.B Socket.connect_tcp(host: str, port: int, timeout?: float) \-> Socket
+.PP
+A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout (seconds) limits the connecting and is kept for later calls.
+.SH STATIC
+.B Socket.listen_tcp(host: str, port: int, backlog?: int) \-> Socket
+.PP
+A TCP socket that listens on host and port (host "" is every interface, port 0 picks a free one: see local_address). Address reuse is on.
+.SH STATIC
+.B Socket.bind_udp(host: str, port: int) \-> Socket
+.PP
+A UDP socket bound to host and port (host "" is every interface, port 0 picks a free one).
+.SH STATIC
+.B Socket.pair(type?: Type) \-> list[Socket]
+.PP
+Two Unix\-domain sockets connected to each other (type STREAM by default). Not on Windows.
 .SH METHOD
 .B Socket.close() \-> None
 .PP
@@ -80,9 +100,9 @@ Release the resource now. Safe to call twice.
 .PP
 True once the resource was released.
 .SH METHOD
-.B Socket.bind(host: str, port: int) \-> None
+.B Socket.bind(host: Address | str, port?: int) \-> None
 .PP
-Give the socket a local address. host "" means every interface; port 0 lets the system pick one (see localAddress).
+Give the socket a local address: an Address, or a host and a port. Host "" means every interface; port 0 lets the system pick one (see local_address). For a Unix socket host is the path.
 .SH METHOD
 .B Socket.listen(backlog?: int) \-> None
 .PP
@@ -90,56 +110,108 @@ Wait for TCP connections (backlog default 16).
 .SH METHOD
 .B Socket.accept() \-> Socket
 .PP
-The next incoming TCP connection, as a new socket. Blocks until one arrives.
+The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives, or raises TimeoutError.
 .SH METHOD
-.B Socket.connect(host: str, port: int) \-> None
+.B Socket.connect(host: Address | str, port?: int) \-> None
 .PP
-Connect to a remote address.
+Connect to a remote address: an Address, or a host (a name is looked up) and a port. With a timeout set it gives up after that long (TimeoutError); a non\-blocking socket returns while the connection is under way (wait_writable, then get_option(Option.ERROR)).
 .SH METHOD
-.B Socket.send(data: str | list[int]) \-> int
+.B Socket.send(data: str | list[int], *flags: MessageFlag) \-> int
 .PP
 Send data; returns how many bytes were taken (may be fewer than given).
 .SH METHOD
-.B Socket.sendAll(data: str | list[int]) \-> None
+.B Socket.send_all(data: str | list[int], *flags: MessageFlag) \-> None
 .PP
 Send all of the data, in as many pieces as it takes.
 .SH METHOD
-.B Socket.recv(size: int) \-> str
+.B Socket.recv(size: int, *flags: MessageFlag) \-> str
 .PP
 Up to size bytes as a str. "" means the other side closed the connection.
 .SH METHOD
-.B Socket.recvBytes(size: int) \-> list[int]
+.B Socket.recv_bytes(size: int, *flags: MessageFlag) \-> list[int]
 .PP
 Up to size bytes as a list of ints. An empty list means the other side closed the connection.
 .SH METHOD
-.B Socket.sendTo(data: str | list[int], host: str, port: int) \-> int
+.B Socket.recv_exact(size: int) \-> str
 .PP
-Send one UDP datagram to an address.
+Exactly size bytes as a str, waiting for all of them. Raises IOError when the other side closes first.
 .SH METHOD
-.B Socket.recvFrom(size: int) \-> dict
+.B Socket.recv_exact_bytes(size: int) \-> list[int]
 .PP
-One UDP datagram: {"data": str, "host": str, "port": int}.
+Exactly size bytes as a list of ints.
 .SH METHOD
-.B Socket.setblocking(blocking: bool) \-> None
+.B Socket.send_to(data: str | list[int], address: Address, *flags: MessageFlag) \-> int
 .PP
-false: a call that would wait raises TimeoutError at once.
+Send one UDP datagram to an Address.
 .SH METHOD
-.B Socket.setTimeout(seconds: float) \-> None
+.B Socket.recv_from(size: int, *flags: MessageFlag) \-> Datagram
 .PP
-recv, accept and send raise TimeoutError after this many seconds (0: wait for ever).
+One UDP datagram, as a Datagram with the fields data and address.
 .SH METHOD
-.B Socket.setsockopt(level: int, option: int, value: int) \-> None
+.B Socket.set_blocking(blocking: bool) \-> None
 .PP
-Set an integer socket option, for example (SOL_SOCKET, SO_REUSEADDR, 1).
+false: a call that would wait raises TimeoutError at once; true is the default.
 .SH METHOD
-.B Socket.shutdown() \-> None
+.B Socket.set_timeout(seconds: float | None) \-> None
 .PP
-Tell the other side that no more data will be sent; data can still be received.
+recv, accept, send and connect raise TimeoutError after this many seconds; None waits for ever (the default).
 .SH METHOD
-.B Socket.localAddress() \-> dict
+.B Socket.timeout() \-> float | None
 .PP
-This end's {"host", "port"}.
+The timeout set with set_timeout, or None.
 .SH METHOD
-.B Socket.peerAddress() \-> dict
+.B Socket.wait_readable(timeout?: float) \-> bool
 .PP
-The other end's {"host", "port"}.
+Wait until the socket can be read (data arrived, a connection waits to be accepted, or the other side closed). False when timeout seconds pass first; without timeout it waits for ever.
+.SH METHOD
+.B Socket.wait_writable(timeout?: float) \-> bool
+.PP
+Wait until the socket can be written (or a non\-blocking connect is done). False when timeout seconds pass first.
+.SH METHOD
+.B Socket.set_option(option: Option, value: int | bool) \-> None
+.PP
+Set an integer socket option, for example set_option(Option.REUSE_ADDR, true).
+.SH METHOD
+.B Socket.get_option(option: Option) \-> int
+.PP
+The value of an integer socket option.
+.SH METHOD
+.B Socket.set_linger(on: bool, seconds?: int) \-> None
+.PP
+With on, close() waits up to seconds (default 0: resets the connection at once) for unsent data.
+.SH METHOD
+.B Socket.shutdown(how?: Shutdown) \-> None
+.PP
+Tell the other side that no more data will be sent (default Shutdown.WRITE); data can still be received.
+.SH METHOD
+.B Socket.local_address() \-> Address
+.PP
+This end's Address.
+.SH METHOD
+.B Socket.peer_address() \-> Address
+.PP
+The other end's Address.
+.SH METHOD
+.B Socket.family() \-> Family
+.PP
+The socket's address family.
+.SH METHOD
+.B Socket.type() \-> Type
+.PP
+The socket's type.
+.SH METHOD
+.B Socket.fileno() \-> int
+.PP
+The operating system's number of the socket.
+.SH METHOD
+.B Socket.available() \-> int
+.PP
+How many bytes can be read without waiting.
+.SH METHOD
+.B Socket.join_multicast(group: str, interface?: str) \-> None
+.PP
+Receive the datagrams sent to a multicast group (an IP address). interface is a local IPv4 address, or for IPv6 an interface name.
+.SH METHOD
+.B Socket.leave_multicast(group: str, interface?: str) \-> None
+.PP
+Stop receiving a multicast group.

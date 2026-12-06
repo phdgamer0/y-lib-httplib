@@ -1,22 +1,64 @@
-127.0.0.1 true
-127.0.0.1 true
+127.0.0.1 true true true true
+127.0.0.1 true 2.0 None
 4 ping
 [112, 111, 110, 103]
 a longer  message
-timeout: Socket.Socket.recv: cannot receive: nothing arrived in time
+exact [108, 121] 4
+ ten  ten
+timeout: true
+None
 would block
+false true
+true true
+Socket.Socket.send_all: cannot send: Broken pipe
 true
 true
 Socket is closed
+true true 0 true
 by name
+by address
+true true
+0 0 0
+1 true 1 0
 refused: true
-8
-datagram 127.0.0.1 true
+accept: true
+true 8
+datagram 127.0.0.1 true 100
 3
+4 peek peek
+true 0
+no datagram
+not a multicast group
+Socket.Socket.join_multicast: 'nonsense' is not an IPv4 multicast group address
+::1 true
+true ::1
+through a pair true
+unix /tmp/ymm-socket-test.sock
+true 80 127.0.0.1:9
+true true false
+true true
 true
+true
+Socket.reverse_lookup: 'not an ip' is not an IPv4 or IPv6 address
 Socket.Socket.bind: port must be from 0 to 65535, got 99999
 Socket.Socket.recv: size must be from 1 to 67108864, got 0
 Socket.Socket.send: argument 1 'data' must be str | list[int], got int
+Socket.Socket.recv: argument 2 (flags) must be MessageFlag, got int
 true
-Socket.Socket.sendAll: every element must be an int from 0 to 255
-::1
+Socket.Socket.send_all: every element must be an int from 0 to 255
+Socket.Socket.set_timeout: seconds must not be negative
+Socket.Socket.set_option: argument 1 'option' must be Option, got int
+Socket.Socket.set_linger: seconds must not be negative
+Socket.Socket.send_to: argument 2 'address' must be Address, got str
+true
+Socket.Socket: the family must be INET, INET6 or UNIX
+Socket.Socket: argument 2 'type' must be Type, got int
+Socket.Socket.bind: a Unix socket address is a path of 1 to 107 characters
+Socket.Socket.listen_tcp: port must be from 0 to 65535, got 70000
+Socket.Socket.connect_tcp: timeout must be greater than 0
+Socket.select: argument 1 'readable' must be list[Socket], got list
+Socket.select: timeout must not be negative
+Socket.Address: port must be from 0 to 65535, got -1
+Socket is closed
+Socket is closed
+[::1]:5 0

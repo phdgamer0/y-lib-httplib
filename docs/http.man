@@ -1,108 +1,120 @@
 .TH HTTP 3 "" "y--" "y-- library"
 .SH NAME
-Http \- HTTP and HTTPS client and server (cpp\-httplib). A server's handlers run on the thread of the program, one at a time.
+Http \- HTTP and HTTPS client and server, WebSocket (cpp\-httplib). A server's handlers run on the thread of the program, one at a time.
 .SH SYNOPSIS
 import Http
 .SH FUNCTION
-.B Http.Request(method: str, url: str, options?: dict) \-> Response
-.PP
-Send any request ("GET", "POST", "PROPFIND", ...). Raises IOError when there is no connection and TimeoutError when no answer comes; a 404 or 500 is a normal Response. options is a dict; connection: "timeout" (seconds per step, default 30), "maxTime" (seconds for the whole request), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "certFile" + "keyFile" or "certPem" + "keyPem" (client certificate), "user" + "password" (basic auth; with "digest": true digest auth), "token" (bearer auth), "proxy": "host:port" with "proxyUser" + "proxyPassword" or "proxyToken", "compress" (compress the request body), "decompress" (default true), "interface" (local network interface), "family" (4 or 6), "hostMap" (dict from host name to address), "noDelay", "keepAlive", "maxBody" (largest accepted answer in bytes), "pathEncode"; per request: "headers" (dict), "query" (dict, added to the url), "body", "type".
-.SH FUNCTION
-.B Http.Get(url: str, options?: dict) \-> Response
-.PP
-GET a url. See Request for the options.
-.SH FUNCTION
-.B Http.Head(url: str, options?: dict) \-> Response
-.PP
-HEAD a url. See Request for the options.
-.SH FUNCTION
-.B Http.Delete(url: str, options?: dict) \-> Response
-.PP
-DELETE a url. See Request for the options.
-.SH FUNCTION
-.B Http.Options(url: str, options?: dict) \-> Response
-.PP
-OPTIONS a url. See Request for the options.
-.SH FUNCTION
-.B Http.Post(url: str, body?: str | list[int], type?: str, options?: dict) \-> Response
-.PP
-POST a body to a url. type is the content type (default "text/plain; charset=utf\-8"; for JSON pass "application/json"). See Request for the options.
-.SH FUNCTION
-.B Http.Put(url: str, body?: str | list[int], type?: str, options?: dict) \-> Response
-.PP
-PUT a body to a url. type is the content type (default "text/plain; charset=utf\-8"; for JSON pass "application/json"). See Request for the options.
-.SH FUNCTION
-.B Http.Patch(url: str, body?: str | list[int], type?: str, options?: dict) \-> Response
-.PP
-PATCH a body to a url. type is the content type (default "text/plain; charset=utf\-8"; for JSON pass "application/json"). See Request for the options.
-.SH FUNCTION
-.B Http.PostForm(url: str, fields: dict, files?: dict, options?: dict) \-> Response
-.PP
-POST a multipart form. fields is a dict from name to text; files is a dict from name to a path of a file to upload.
-.SH FUNCTION
-.B Http.Download(url: str, path: str, options?: dict) \-> Response
-.PP
-GET a url and write the body to a file as it arrives (the Response's body is then empty).
-.SH FUNCTION
-.B Http.EncodeUrl(text: str) \-> str
+.B Http.url_encode(text: str) \-> str
 .PP
 Percent\-encode a text for use inside a url (one path part or one query value).
 .SH FUNCTION
-.B Http.DecodeUrl(text: str) \-> str
+.B Http.url_decode(text: str) \-> str
 .PP
-The reverse of EncodeUrl.
+The reverse of url_encode.
 .SH FUNCTION
-.B Http.Range(first: int, last?: int) \-> str
+.B Http.path_encode(text: str) \-> str
 .PP
-The value of a Range header for bytes first to last (to the end when last is absent; a negative first means the last \-first bytes). Use it as {"headers": {"Range": Http.Range(0, 99)}}; the answer has status 206.
+Percent\-encode a whole url path: the "/" signs stay.
 .SH FUNCTION
-.B Http.Features() \-> list[str]
+.B Http.path_decode(text: str) \-> str
 .PP
-What this build of the library can do: "tls", and the compressions "gzip", "brotli", "zstd".
+The reverse of path_encode.
 .SH FUNCTION
-.B Http.Stream(url: str, options?: dict, method?: str) \-> ResponseStream
+.B Http.encode_query(params: dict) \-> str
 .PP
-Send a request (default GET) and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.
+A dict as the query part of a url: "a=1&b=x%20y" (without the question mark). A value that is not a str is written as text.
 .SH FUNCTION
-.B Http.Events(url: str, options?: dict, reconnect?: bool) \-> EventStream
+.B Http.parse_query(query: str) \-> dict
 .PP
-Open a stream of server\-sent events (text/event\-stream). With reconnect true, a stream that ends is opened again from the last event id.
+The reverse of encode_query: "a=1&b=x%20y" as {"a": "1", "b": "x y"}. A repeated name keeps its first value.
 .SH FUNCTION
-.B Http.Json(text: str, status?: int) \-> dict
+.B Http.status_text(status: int) \-> str
 .PP
-A handler result: JSON text with content type application/json.
+The standard reason phrase of a status code ("Not Found" for 404); "" for an unknown code.
 .SH FUNCTION
-.B Http.Html(text: str, status?: int) \-> dict
+.B Http.guess_mime_type(path: str) \-> str
 .PP
-A handler result: an HTML page.
+The content type for a file name or path by its extension; "application/octet\-stream" when unknown.
 .SH FUNCTION
-.B Http.Redirect(url: str, status?: int) \-> dict
+.B Http.range_header(first: int, last?: int) \-> str
 .PP
-A handler result: send the client to another url (status default 302).
+The value of a Range header for bytes first to last (to the end when last is absent; a negative first means the last \-first bytes). Use it as headers {"Range": Http.range_header(0, 99)}; the answer has status 206.
 .SH FUNCTION
-.B Http.File(path: str, type?: str) \-> dict
+.B Http.features() \-> list[Feature]
 .PP
-A handler result: the content of a file, sent without loading it into the program. The content type comes from the extension unless type is given.
+What this build of the library can do: Feature.TLS, and the compressions Feature.GZIP, Feature.BROTLI, Feature.ZSTD that were installed when it was built.
 .SH FUNCTION
-.B Http.StreamReply(next: function, type?: str) \-> dict
+.B Http.version() \-> str
 .PP
-A handler result whose body is made piece by piece: next() is called again and again and returns a str or list[int]; None or "" ends the body. The pieces are sent as they are made (chunked).
-.SH FUNCTION
-.B Http.EventsReply(next: function) \-> dict
+The version of cpp\-httplib this library is built on.
+.SH ENUM
+.B Http.Method
 .PP
-A handler result that is a stream of server\-sent events: next() returns the text of the next event (see Event), or None to end.
-.SH FUNCTION
-.B Http.Event(data: str, event?: str, id?: str) \-> str
+HTTP request methods. Where a method is asked, a str such as "PROPFIND" is accepted too. Members: GET = 0, HEAD = 1, POST = 2, PUT = 3, DELETE = 4, PATCH = 5, OPTIONS = 6, CONNECT = 7, TRACE = 8
+.SH ENUM
+.B Http.Status
 .PP
-The text of one server\-sent event, for a function given to EventsReply.
-.SH FUNCTION
-.B Http.WebSocket(url: str, options?: dict) \-> WebSocketClient
+HTTP status codes. Members: CONTINUE = 100, SWITCHING_PROTOCOLS = 101, PROCESSING = 102, EARLY_HINTS = 103, OK = 200, CREATED = 201, ACCEPTED = 202, NON_AUTHORITATIVE_INFORMATION = 203, NO_CONTENT = 204, RESET_CONTENT = 205, PARTIAL_CONTENT = 206, MULTI_STATUS = 207, ALREADY_REPORTED = 208, IM_USED = 226, MULTIPLE_CHOICES = 300, MOVED_PERMANENTLY = 301, FOUND = 302, SEE_OTHER = 303, NOT_MODIFIED = 304, USE_PROXY = 305, TEMPORARY_REDIRECT = 307, PERMANENT_REDIRECT = 308, BAD_REQUEST = 400, UNAUTHORIZED = 401, PAYMENT_REQUIRED = 402, FORBIDDEN = 403, NOT_FOUND = 404, METHOD_NOT_ALLOWED = 405, NOT_ACCEPTABLE = 406, PROXY_AUTHENTICATION_REQUIRED = 407, REQUEST_TIMEOUT = 408, CONFLICT = 409, GONE = 410, LENGTH_REQUIRED = 411, PRECONDITION_FAILED = 412, PAYLOAD_TOO_LARGE = 413, URI_TOO_LONG = 414, UNSUPPORTED_MEDIA_TYPE = 415, RANGE_NOT_SATISFIABLE = 416, EXPECTATION_FAILED = 417, IM_A_TEAPOT = 418, MISDIRECTED_REQUEST = 421, UNPROCESSABLE_CONTENT = 422, LOCKED = 423, FAILED_DEPENDENCY = 424, TOO_EARLY = 425, UPGRADE_REQUIRED = 426, PRECONDITION_REQUIRED = 428, TOO_MANY_REQUESTS = 429, REQUEST_HEADER_FIELDS_TOO_LARGE = 431, UNAVAILABLE_FOR_LEGAL_REASONS = 451, INTERNAL_SERVER_ERROR = 500, NOT_IMPLEMENTED = 501, BAD_GATEWAY = 502, SERVICE_UNAVAILABLE = 503, GATEWAY_TIMEOUT = 504, HTTP_VERSION_NOT_SUPPORTED = 505, VARIANT_ALSO_NEGOTIATES = 506, INSUFFICIENT_STORAGE = 507, LOOP_DETECTED = 508, NOT_EXTENDED = 510, NETWORK_AUTHENTICATION_REQUIRED = 511
+.SH ENUM
+.B Http.Family
 .PP
-Connect to a WebSocket server ("ws://host/path" or "wss://host/path"). options: "headers" (dict; "Sec\-WebSocket\-Protocol" asks for sub\-protocols), "timeout" (seconds read() waits, default 300), "ping" (seconds between pings), "verify" (default true), "caFile", "caPem". With verify on, connect by host name: the underlying library does not match a certificate against an IP address here.
+Which IP version a client or server uses. Members: ANY = 0, IPV4 = 4, IPV6 = 6
+.SH ENUM
+.B Http.TlsVersion
+.PP
+TLS protocol versions, for set_tls_versions. Members: TLS1_2 = 771, TLS1_3 = 772
+.SH ENUM
+.B Http.HookResult
+.PP
+What a before_routing or before_handler function returns: HANDLED when it filled in the response, UNHANDLED to let the request go on. Members: UNHANDLED = 0, HANDLED = 1
+.SH ENUM
+.B Http.WebSocketEvent
+.PP
+What happened on a WebSocket connection (the second argument of a WebSocket handler, and the type of a message). Members: OPEN = 0, TEXT = 1, BINARY = 2, CLOSE = 3
+.SH ENUM
+.B Http.CloseCode
+.PP
+WebSocket close codes (a code from 3000 to 4999 is also accepted where one is asked). Members: NORMAL = 1000, GOING_AWAY = 1001, PROTOCOL_ERROR = 1002, UNSUPPORTED_DATA = 1003, NO_STATUS = 1005, ABNORMAL = 1006, INVALID_PAYLOAD = 1007, POLICY_VIOLATION = 1008, MESSAGE_TOO_BIG = 1009, MANDATORY_EXTENSION = 1010, INTERNAL_ERROR = 1011
+.SH ENUM
+.B Http.Feature
+.PP
+What a build of the library can do (see features()). Members: TLS = 0, GZIP = 1, BROTLI = 2, ZSTD = 3
+.SH CLASS
+.B Http.FormItem
+.PP
+One part of a multipart form: the fields name, content (str), filename and content_type. A server's request.files holds them; post_multipart takes a list of them.
+.SH CONSTRUCTOR
+.B Http.FormItem(name: str, content: str | list[int], filename?: str, content_type?: str) \-> FormItem
+.PP
+A form part. content is a str or bytes; give a filename for a file upload (content_type then defaults to application/octet\-stream).
+.SH STATIC
+.B FormItem.from_file(name: str, path: str, content_type?: str) \-> FormItem
+.PP
+A file upload read from disk; the file name sent is the last part of path.
+.SH METHOD
+.B FormItem.bytes() \-> list[int]
+.PP
+The content as bytes.
+.SH CLASS
+.B Http.ServerEvent
+.PP
+One server\-sent event: the fields data (str), event (the name, "" for none), id and retry (milliseconds, 0 for none). Made by the program for set_events, and returned by an EventStream.
+.SH CONSTRUCTOR
+.B Http.ServerEvent(data: str, event?: str, id?: str, retry?: int) \-> ServerEvent
+.PP
+An event to send. A data text with several lines is sent as several data fields.
+.SH METHOD
+.B ServerEvent.text() \-> str
+.PP
+The event as it goes over the wire ("event: x\\ndata: y\\n\\n").
+.SH CLASS
+.B Http.PeerCertificate
+.PP
+The certificate a TLS client showed to a server (mutual TLS). Fields: name (the common name), issuer, serial, names (the subject alternative names).
 .SH CLASS
 .B Http.Response
 .PP
-The answer to a request. Fields: status (int), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case).
+The answer to a request. Fields: status (int, compare with Status.OK and the others), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case; a repeated header is joined with ", "), trailers (dict), location (the redirect target, ""), version ("HTTP/1.1").
 .SH METHOD
 .B Response.bytes() \-> list[int]
 .PP
@@ -111,14 +123,18 @@ The body as bytes, for content that is not text.
 .B Response.header(name: str, fallback?: str) \-> str
 .PP
 One header, by name in any case; fallback (default "") when it is absent.
+.SH METHOD
+.B Response.has_header(name: str) \-> bool
+.PP
+True when the answer has this header (name in any case).
 .SH CLASS
 .B Http.Client
 .PP
-A connection to one server that stays open between requests, with its options set once. Paths are given without the host: client.Get("/items"). Owns a resource: released by close(), by `delete`, or when the last reference dies.
+A connection to one server that stays open between requests: Client("https://example.org"), then client.get("/items"). Settings are made with the set_ methods before or between requests. A failed request raises IOError, or TimeoutError when no answer comes in time; a status such as 404 or 500 is a normal Response. Verb methods: get, head, options (path, params?, headers?) and post, put, patch, remove (path, body?, content_type?, headers?, params?); params is a dict added to the path as a query; remove is DELETE. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 .SH CONSTRUCTOR
-.B Http.Client(baseUrl: str, options?: dict) \-> Client
+.B Http.Client(base_url: str) \-> Client
 .PP
-baseUrl is "http://host" or "https://host:port". "headers" here are sent with every request. options is a dict; connection: "timeout" (seconds per step, default 30), "maxTime" (seconds for the whole request), "follow" (follow redirects, default true), "verify" (check the server's certificate, default true), "caFile" / "caPem" (a private certificate authority), "certFile" + "keyFile" or "certPem" + "keyPem" (client certificate), "user" + "password" (basic auth; with "digest": true digest auth), "token" (bearer auth), "proxy": "host:port" with "proxyUser" + "proxyPassword" or "proxyToken", "compress" (compress the request body), "decompress" (default true), "interface" (local network interface), "family" (4 or 6), "hostMap" (dict from host name to address), "noDelay", "keepAlive", "maxBody" (largest accepted answer in bytes), "pathEncode"; per request: "headers" (dict), "query" (dict, added to the url), "body", "type".
+base_url is "http://host", "https://host:port" or with a path prefix "https://host/api" that is put before every path. TLS certificates are checked unless set_verify(false).
 .SH METHOD
 .B Client.close() \-> None
 .PP
@@ -128,49 +144,193 @@ Release the resource now. Safe to call twice.
 .PP
 True once the resource was released.
 .SH METHOD
-.B Client.Request(method: str, path: str, options?: dict) \-> Response
+.B Client.set_timeout(seconds: float) \-> None
 .PP
-Send any request on this connection. A call's options are "headers", "query", "body", "type".
+Seconds to wait for connecting, for reading and for writing (each step; default 30).
 .SH METHOD
-.B Client.Get(path: str, options?: dict) \-> Response
+.B Client.set_connection_timeout(seconds: float) \-> None
 .PP
-GET a path on this connection.
+Seconds to wait for the connection to be made.
 .SH METHOD
-.B Client.Head(path: str, options?: dict) \-> Response
+.B Client.set_read_timeout(seconds: float) \-> None
 .PP
-HEAD a path on this connection.
+Seconds to wait for data from the server.
 .SH METHOD
-.B Client.Delete(path: str, options?: dict) \-> Response
+.B Client.set_write_timeout(seconds: float) \-> None
 .PP
-DELETE a path on this connection.
+Seconds to wait to send data.
 .SH METHOD
-.B Client.Options(path: str, options?: dict) \-> Response
+.B Client.set_max_time(seconds: float) \-> None
 .PP
-OPTIONS a path on this connection.
+Seconds a whole request may take, redirects and slow reading included (0: no limit).
 .SH METHOD
-.B Client.Post(path: str, body?: str | list[int], type?: str, options?: dict) \-> Response
+.B Client.set_default_headers(headers: dict) \-> None
 .PP
-POST a body to a path on this connection.
+Headers sent with every request.
 .SH METHOD
-.B Client.Put(path: str, body?: str | list[int], type?: str, options?: dict) \-> Response
+.B Client.set_follow_redirects(on: bool) \-> None
 .PP
-PUT a body to a path on this connection.
+Follow redirects (default true).
 .SH METHOD
-.B Client.Patch(path: str, body?: str | list[int], type?: str, options?: dict) \-> Response
+.B Client.set_verify(on: bool) \-> None
 .PP
-PATCH a body to a path on this connection.
+Check the server's certificate (default true). Switching it off makes the connection open to impersonation.
 .SH METHOD
-.B Client.PostForm(path: str, fields: dict, files?: dict, options?: dict) \-> Response
+.B Client.set_verify_hostname(on: bool) \-> None
 .PP
-POST a multipart form on this connection.
+Check that the certificate belongs to the host name (default true).
 .SH METHOD
-.B Client.Download(path: str, file: str, options?: dict) \-> Response
+.B Client.set_ca_pem(pem: str) \-> None
 .PP
-GET a path and write the body to a file as it arrives.
+Trust the certificate authorities in this PEM text (a private authority; see the Crypto library).
 .SH METHOD
-.B Client.isConnected() \-> bool
+.B Client.set_ca_file(file: str, folder?: str) \-> None
 .PP
-True while the connection of the last request is still open.
+Trust the authorities in a PEM file and/or in a folder of hashed certificates.
+.SH METHOD
+.B Client.set_certificate(cert_pem: str, key_pem: str, key_password?: str) \-> None
+.PP
+The client's own certificate and private key as PEM text, for a server that asks for one (mutual TLS). https only.
+.SH METHOD
+.B Client.set_tls_versions(lowest: TlsVersion, highest?: TlsVersion) \-> None
+.PP
+Allow only TLS versions from lowest to highest (default: 1.2 and up). https only.
+.SH METHOD
+.B Client.set_basic_auth(user: str, password: str) \-> None
+.PP
+Send HTTP basic authentication with every request.
+.SH METHOD
+.B Client.set_digest_auth(user: str, password: str) \-> None
+.PP
+Answer a server's digest authentication.
+.SH METHOD
+.B Client.set_bearer_token(token: str) \-> None
+.PP
+Send "Authorization: Bearer token" with every request.
+.SH METHOD
+.B Client.set_proxy(host: str, port: int) \-> None
+.PP
+Send requests through an HTTP proxy.
+.SH METHOD
+.B Client.set_proxy_basic_auth(user: str, password: str) \-> None
+.PP
+Basic authentication for the proxy.
+.SH METHOD
+.B Client.set_proxy_digest_auth(user: str, password: str) \-> None
+.PP
+Digest authentication for the proxy.
+.SH METHOD
+.B Client.set_proxy_bearer_token(token: str) \-> None
+.PP
+Bearer token for the proxy.
+.SH METHOD
+.B Client.set_compress(on: bool) \-> None
+.PP
+Compress the bodies that are sent (gzip; default false).
+.SH METHOD
+.B Client.set_decompress(on: bool) \-> None
+.PP
+Unpack compressed answers (default true; false gives the body as it came, see headers["content\-encoding"]).
+.SH METHOD
+.B Client.set_keep_alive(on: bool) \-> None
+.PP
+Keep the connection open between requests (default true).
+.SH METHOD
+.B Client.set_no_delay(on: bool) \-> None
+.PP
+Send small pieces at once (TCP_NODELAY).
+.SH METHOD
+.B Client.set_path_encode(on: bool) \-> None
+.PP
+Percent\-encode characters of the path that need it (default true).
+.SH METHOD
+.B Client.set_url_encode(on: bool) \-> None
+.PP
+Percent\-encode the query part (default true).
+.SH METHOD
+.B Client.set_max_body(bytes: int) \-> None
+.PP
+The largest answer body accepted, in bytes.
+.SH METHOD
+.B Client.set_family(family: Family) \-> None
+.PP
+Connect with IPv4, IPv6, or either (default).
+.SH METHOD
+.B Client.set_interface(name: str) \-> None
+.PP
+Send from this local network interface (for example "eth0").
+.SH METHOD
+.B Client.set_host_map(hosts: dict) \-> None
+.PP
+Use these addresses for host names instead of asking DNS: {"example.org": "127.0.0.1"}.
+.SH METHOD
+.B Client.on_download_progress(handler: function | None) \-> None
+.PP
+Call handler(done, total) while an answer arrives (total is 0 when unknown). Return false to cancel the request. None removes it.
+.SH METHOD
+.B Client.on_upload_progress(handler: function | None) \-> None
+.PP
+Call handler(done, total) while a body is sent. Return false to cancel the request. None removes it.
+.SH METHOD
+.B Client.on_log(handler: function | None) \-> None
+.PP
+Call handler(method, path, status) after every answer, for a log. None removes it.
+.SH METHOD
+.B Client.on_error(handler: function | None) \-> None
+.PP
+Call handler(message, path) when a request fails. None removes it.
+.SH METHOD
+.B Client.request(method: Method | str, path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) \-> Response
+.PP
+Send any request (Method.GET, or a str such as "PROPFIND").
+.SH METHOD
+.B Client.get(path: str, params?: dict, headers?: dict) \-> Response
+.PP
+GET a path.
+.SH METHOD
+.B Client.head(path: str, params?: dict, headers?: dict) \-> Response
+.PP
+HEAD a path.
+.SH METHOD
+.B Client.options(path: str, params?: dict, headers?: dict) \-> Response
+.PP
+OPTIONS a path.
+.SH METHOD
+.B Client.post(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) \-> Response
+.PP
+POST a body to a path. content_type defaults to "text/plain; charset=utf\-8" when there is a body; for JSON pass "application/json".
+.SH METHOD
+.B Client.put(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) \-> Response
+.PP
+PUT a body to a path. content_type defaults to "text/plain; charset=utf\-8" when there is a body; for JSON pass "application/json".
+.SH METHOD
+.B Client.patch(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) \-> Response
+.PP
+PATCH a body to a path. content_type defaults to "text/plain; charset=utf\-8" when there is a body; for JSON pass "application/json".
+.SH METHOD
+.B Client.remove(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) \-> Response
+.PP
+DELETE a body to a path. content_type defaults to "text/plain; charset=utf\-8" when there is a body; for JSON pass "application/json".
+.SH METHOD
+.B Client.post_form(path: str, fields: dict, headers?: dict, params?: dict) \-> Response
+.PP
+POST a form as application/x\-www\-form\-urlencoded. fields is a dict from name to text.
+.SH METHOD
+.B Client.post_multipart(path: str, items: list[FormItem], headers?: dict, params?: dict) \-> Response
+.PP
+POST a multipart form (text fields and file uploads) made of FormItem objects.
+.SH METHOD
+.B Client.upload(path: str, next: function, content_type?: str, method?: Method | str, headers?: dict) \-> Response
+.PP
+Send a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or "" ends the body. method is POST (default), PUT or PATCH.
+.SH METHOD
+.B Client.download(path: str, file: str, headers?: dict, params?: dict) \-> Response
+.PP
+GET a path and write the body to a file as it arrives (the Response's body is then empty).
+.SH METHOD
+.B Client.base_url() \-> str
+.PP
+The address this client talks to, without the path prefix.
 .SH METHOD
 .B Client.host() \-> str
 .PP
@@ -179,10 +339,22 @@ The server's host name.
 .B Client.port() \-> int
 .PP
 The server's port.
+.SH METHOD
+.B Client.is_connected() \-> bool
+.PP
+True while the connection of the last request is still open.
+.SH METHOD
+.B Client.stream(path: str, method?: Method | str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) \-> ResponseStream
+.PP
+Send a request (default GET) on a connection of its own and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.
+.SH METHOD
+.B Client.events(path: str, headers?: dict, params?: dict, reconnect?: bool) \-> EventStream
+.PP
+Open a stream of server\-sent events (text/event\-stream) on a connection of its own. With reconnect true, a stream that ends is opened again from the last event id.
 .SH CLASS
 .B Http.ResponseStream
 .PP
-The answer to a request whose body is read piece by piece. Fields: status, ok, headers. Made by Http.Stream. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+The answer to a request whose body is read piece by piece (Client.stream). Fields: status, ok, reason, headers. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 .SH METHOD
 .B ResponseStream.close() \-> None
 .PP
@@ -196,11 +368,11 @@ True once the resource was released.
 .PP
 The next piece of the body, up to size bytes (default 8192). "" at the end.
 .SH METHOD
-.B ResponseStream.readBytes(size?: int) \-> list[int]
+.B ResponseStream.read_bytes(size?: int) \-> list[int]
 .PP
 The next piece of the body as bytes. An empty list at the end.
 .SH METHOD
-.B ResponseStream.readAll() \-> str
+.B ResponseStream.read_all() \-> str
 .PP
 The rest of the body.
 .SH METHOD
@@ -210,7 +382,7 @@ True once the whole body was read.
 .SH CLASS
 .B Http.EventStream
 .PP
-Server\-sent events from a url. Fields: status, ok, headers. Made by Http.Events. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+Server\-sent events from a server (Client.events). Fields: status, ok, headers. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 .SH METHOD
 .B EventStream.close() \-> None
 .PP
@@ -220,25 +392,65 @@ Release the resource now. Safe to call twice.
 .PP
 True once the resource was released.
 .SH METHOD
-.B EventStream.next() \-> dict
+.B EventStream.next() \-> ServerEvent | None
 .PP
-The next event: {"event": str ("message" unless the server names one), "data": str, "id": str}. None when the stream has ended. Waits for an event; raises TimeoutError after the "timeout" option.
+The next event as a ServerEvent (event is "message" unless the server names one). None when the stream has ended. Waits for an event; raises TimeoutError after the client's read timeout.
 .SH METHOD
-.B EventStream.lastId() \-> str
+.B EventStream.last_id() \-> str
 .PP
 The id of the last event received.
 .SH CLASS
-.B Http.ServerRequest
+.B Http.Request
 .PP
-What a handler receives. Fields: method, path, body (str), headers (dict, lower\-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), form and files (multipart: files maps a name to {"filename", "type", "content"}), remote (the client's address), remotePort, sni (the host name the TLS client asked for), clientCert (None, or {"name", "issuer", "serial", "names"} of the client's certificate).
+What a server handler receives. Fields: method (an Http.Method), path, target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower\-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), matches (list of the groups of a regular\-expression route), form (dict of the text fields of a multipart form), files (dict from field name to FormItem), is_multipart, ranges (list of [first, last] of a Range header), remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).
+.SH METHOD
+.B Request.header(name: str, fallback?: str) \-> str
+.PP
+One request header, by name in any case; fallback (default "") when it is absent.
+.SH METHOD
+.B Request.has_header(name: str) \-> bool
+.PP
+True when the request has this header (name in any case).
+.SH METHOD
+.B Request.bytes() \-> list[int]
+.PP
+The body as bytes.
+.SH CLASS
+.B Http.ServerResponse
+.PP
+The answer a server handler fills in. Fields you may change: status (int, default 200), body (str or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_header, set_redirect, set_file, set_stream, set_events. In log and error functions it shows the answer as it stands.
+.SH METHOD
+.B ServerResponse.set_content(body: str | list[int], content_type?: str) \-> None
+.PP
+Set the body and its content type (default "text/plain; charset=utf\-8"). For JSON use "application/json".
+.SH METHOD
+.B ServerResponse.set_header(name: str, value: str) \-> None
+.PP
+Set one header, replacing the same name.
+.SH METHOD
+.B ServerResponse.set_redirect(url: str, status?: int) \-> None
+.PP
+Send the client to another url (status default 302).
+.SH METHOD
+.B ServerResponse.set_file(path: str, content_type?: str) \-> None
+.PP
+Answer with the content of a file, sent without loading it into the program. The content type comes from the extension unless given.
+.SH METHOD
+.B ServerResponse.set_stream(next: function, content_type?: str) \-> None
+.PP
+Answer with a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or "" ends the body. The pieces are sent as they are made.
+.SH METHOD
+.B ServerResponse.set_events(next: function) \-> None
+.PP
+Answer with a stream of server\-sent events: next() returns the next ServerEvent (or the text of one), or None to end the stream.
 .SH CLASS
 .B Http.Server
 .PP
-An HTTP or HTTPS server. Handlers are y\-\- functions that take a ServerRequest and return a str (sent as text/plain), None (204), or a dict with "status", "body", "type", "headers" (see Json, Html, Redirect, File, StreamReply, EventsReply). They run on the program's thread, one at a time, so they may use any variable. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+An HTTP or HTTPS server. Handlers are y\-\- functions handler(request, response): they read the Request and fill in the ServerResponse (status, body, content_type, headers, or one of its methods). They run on the program's thread, one at a time, so they may use any variable. An error in a handler is printed and the client gets a 500; the server goes on. The server stops, and its thread ends, when the last reference to it dies, or with close(). Owns a resource: released by close(), by `delete`, or when the last reference dies.
 .SH CONSTRUCTOR
-.B Http.Server(certPem?: str, keyPem?: str, clientCaPem?: str) \-> Server
+.B Http.Server(cert_pem?: str, key_pem?: str, client_ca_pem?: str, key_password?: str) \-> Server
 .PP
-A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server. With clientCaPem every client must show a certificate signed by that authority (mutual TLS).
+A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server. With client_ca_pem every client must show a certificate signed by that authority (mutual TLS). key_password opens an encrypted key.
 .SH METHOD
 .B Server.close() \-> None
 .PP
@@ -248,109 +460,141 @@ Release the resource now. Safe to call twice.
 .PP
 True once the resource was released.
 .SH METHOD
-.B Server.Get(pattern: str, handler: function) \-> None
+.B Server.route(method: Method, pattern: str, handler: function) \-> None
 .PP
-Answer GET requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+Answer requests of one method whose path matches pattern with handler(request, response). A part ":name" matches one path segment and arrives in request.params; a pattern with regular\-expression syntax gives request.matches. GET, POST, PUT, PATCH, DELETE and OPTIONS can be routed (a GET route also answers HEAD).
 .SH METHOD
-.B Server.Post(pattern: str, handler: function) \-> None
+.B Server.get(pattern: str, handler: function) \-> None
 .PP
-Answer POST requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+route(Method.GET, pattern, handler).
 .SH METHOD
-.B Server.Put(pattern: str, handler: function) \-> None
+.B Server.post(pattern: str, handler: function) \-> None
 .PP
-Answer PUT requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+route(Method.POST, pattern, handler).
 .SH METHOD
-.B Server.Patch(pattern: str, handler: function) \-> None
+.B Server.put(pattern: str, handler: function) \-> None
 .PP
-Answer PATCH requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+route(Method.PUT, pattern, handler).
 .SH METHOD
-.B Server.Delete(pattern: str, handler: function) \-> None
+.B Server.patch(pattern: str, handler: function) \-> None
 .PP
-Answer DELETE requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+route(Method.PATCH, pattern, handler).
 .SH METHOD
-.B Server.Options(pattern: str, handler: function) \-> None
+.B Server.remove(pattern: str, handler: function) \-> None
 .PP
-Answer OPTIONS requests whose path matches pattern. A part ":name" matches one path segment and arrives in request.params.
+route(Method.DELETE, pattern, handler).
 .SH METHOD
-.B Server.before(handler: function) \-> None
+.B Server.options(pattern: str, handler: function) \-> None
 .PP
-Run a function for every request before a route is looked up (for login checks, CORS, redirects). It takes the ServerRequest; None lets the request go on, anything else is the reply.
+route(Method.OPTIONS, pattern, handler).
 .SH METHOD
-.B Server.beforeHandler(handler: function) \-> None
+.B Server.before_routing(handler: function) \-> None
 .PP
-Like before, but it runs only when a route matched, just before its handler.
+Run handler(request, response) for every request before a route is looked up (for login checks, CORS, redirects). Return HookResult.HANDLED after filling in the response, or HookResult.UNHANDLED (or None) to let the request go on; headers set on the response are kept then.
 .SH METHOD
-.B Server.onError(handler: function) \-> None
+.B Server.before_handler(handler: function) \-> None
 .PP
-Run a function for every answer with status 400 or more (no route, a failed handler, a too large body). It takes the ServerRequest and the status and returns the page to send (a str or a reply dict); None keeps the plain answer.
+Like before_routing, but it runs only when a route matched, just before its handler.
 .SH METHOD
-.B Server.after(handler: function) \-> None
+.B Server.on_error(handler: function) \-> None
 .PP
-Run a function after the handler of every request. It takes the ServerRequest and the status; a dict with "headers" (and "status") is added to the answer, None changes nothing.
+Run handler(request, response) for every answer with status 400 or more (no route, a failed handler, a too large body); response shows the plain answer, change its body to send another page.
 .SH METHOD
-.B Server.onFile(handler: function) \-> None
+.B Server.after_routing(handler: function) \-> None
 .PP
-Run a function when a file of a mounted folder is sent. It takes the ServerRequest and the status; a dict with "headers" is added to the answer (for example Cache\-Control).
+Run handler(request, response) after the handler of every request; response is the answer about to be sent, add headers or change it.
 .SH METHOD
-.B Server.onLog(handler: function) \-> None
+.B Server.on_file_request(handler: function) \-> None
 .PP
-Run a function after every answered request, for an access log. It takes the ServerRequest and the status.
+Run handler(request, response) when a file of a mounted folder is sent (for example to add Cache\-Control).
 .SH METHOD
-.B Server.onLogUncompressed(handler: function) \-> None
+.B Server.on_log(handler: function) \-> None
 .PP
-Like onLog, but it runs before the answer is compressed.
+Run handler(request, response) after every answered request, for an access log (changes to response are ignored).
 .SH METHOD
-.B Server.onNetworkError(handler: function) \-> None
+.B Server.on_log_uncompressed(handler: function) \-> None
 .PP
-Run a function when a connection fails below HTTP (a broken read, a bad TLS handshake). It takes a str that says what failed.
+Like on_log, but it runs before the answer is compressed.
 .SH METHOD
-.B Server.onExpectContinue(handler: function) \-> None
+.B Server.on_exception(handler: function) \-> None
 .PP
-Run a function when a client asks "Expect: 100\-continue" before it sends a large body. It takes the ServerRequest and returns the status: 100 to accept the body, or for example 417 or 413 to refuse.
+Run handler(request, response, message) when a handler or hook raises an error, instead of the plain 500 page: fill in response. The error is printed too.
 .SH METHOD
-.B Server.mount(urlPrefix: str, folder: str, headers?: dict) \-> None
+.B Server.on_network_error(handler: function) \-> None
+.PP
+Run handler(message) when a connection fails below HTTP (a broken read, a bad TLS handshake).
+.SH METHOD
+.B Server.on_expect_continue(handler: function) \-> None
+.PP
+Run handler(request) when a client asks "Expect: 100\-continue" before it sends a large body. Return the status: Status.CONTINUE to accept the body, or for example Status.EXPECTATION_FAILED or Status.PAYLOAD_TOO_LARGE to refuse.
+.SH METHOD
+.B Server.mount(url_prefix: str, folder: str, headers?: dict) \-> None
 .PP
 Serve the files of a folder under a url prefix ("/" for the whole site). headers are added to every file's answer.
 .SH METHOD
-.B Server.unmount(urlPrefix: str) \-> bool
+.B Server.unmount(url_prefix: str) \-> bool
 .PP
 Stop serving a mounted folder. False when nothing was mounted there.
 .SH METHOD
-.B Server.mimeType(extension: str, type: str) \-> None
+.B Server.set_mime_type(extension: str, content_type: str) \-> None
 .PP
 The content type for files with an extension (without the dot), for example ("wasm", "application/wasm").
 .SH METHOD
-.B Server.defaultMimeType(type: str) \-> None
+.B Server.set_default_mime_type(content_type: str) \-> None
 .PP
 The content type for files with an unknown extension (default application/octet\-stream).
 .SH METHOD
-.B Server.defaultHeaders(headers: dict) \-> None
+.B Server.set_default_headers(headers: dict) \-> None
 .PP
 Headers added to every answer.
 .SH METHOD
-.B Server.maxBody(bytes: int) \-> None
+.B Server.set_max_body(bytes: int) \-> None
 .PP
 Refuse request bodies larger than this with status 413.
 .SH METHOD
-.B Server.keepAlive(maxRequests: int, idleSeconds: int) \-> None
+.B Server.set_keep_alive(max_requests: int, idle_seconds: int) \-> None
 .PP
 How many requests one connection may carry, and how long it may stay idle between them.
 .SH METHOD
-.B Server.timeouts(readSeconds: float, writeSeconds: float, idleSeconds?: float) \-> None
+.B Server.set_read_timeout(seconds: float) \-> None
 .PP
-How long the server waits for a client to send, to take data, and (idleSeconds) between checks of an idle connection.
+How long the server waits for a client to send.
 .SH METHOD
-.B Server.noDelay(on: bool) \-> None
+.B Server.set_write_timeout(seconds: float) \-> None
+.PP
+How long the server waits for a client to take data.
+.SH METHOD
+.B Server.set_idle_interval(seconds: float) \-> None
+.PP
+How long between the checks of an idle connection.
+.SH METHOD
+.B Server.set_no_delay(on: bool) \-> None
 .PP
 Send small pieces at once instead of collecting them (TCP_NODELAY).
 .SH METHOD
-.B Server.family(version: int, ipv6Only?: bool) \-> None
+.B Server.set_family(family: Family) \-> None
 .PP
-Listen with IPv4 (4) or IPv6 (6). With ipv6Only true an IPv6 server does not also take IPv4 clients.
+Listen with IPv4 or IPv6 (default: either, as the host address says).
 .SH METHOD
-.B Server.trustedProxies(addresses: list[str]) \-> None
+.B Server.set_ipv6_only(on: bool) \-> None
 .PP
-Addresses of reverse proxies in front of the server: for requests from them, request.remote is the client named in X\-Forwarded\-For.
+With true an IPv6 server does not also take IPv4 clients.
+.SH METHOD
+.B Server.set_trusted_proxies(addresses: list[str]) \-> None
+.PP
+Addresses of reverse proxies in front of the server: for requests from them, request.remote_addr is the client named in X\-Forwarded\-For.
+.SH METHOD
+.B Server.set_workers(count: int) \-> None
+.PP
+How many connections the server serves at the same time (each waits for the program in turn). Call before start.
+.SH METHOD
+.B Server.set_tls_versions(lowest: TlsVersion, highest?: TlsVersion) \-> None
+.PP
+Allow only TLS versions from lowest to highest (default: 1.2 and up). HTTPS servers only.
+.SH METHOD
+.B Server.update_certificates(cert_pem: str, key_pem: str, client_ca_pem?: str, key_password?: str) \-> None
+.PP
+Replace the certificate of a running HTTPS server; new connections use it.
 .SH METHOD
 .B Server.start(host: str, port: int) \-> int
 .PP
@@ -372,19 +616,19 @@ Stop accepting connections. Safe to call from a handler; listen() then returns.
 .PP
 The port the server listens on (0 before start).
 .SH METHOD
-.B Server.isRunning() \-> bool
+.B Server.is_running() \-> bool
 .PP
 True between start and stop.
 .SH METHOD
-.B Server.isTls() \-> bool
+.B Server.is_tls() \-> bool
 .PP
 True for an HTTPS server.
 .SH METHOD
-.B Server.WebSocket(pattern: str, handler: function, protocols?: list[str]) \-> None
+.B Server.websocket(pattern: str, handler: function, protocols?: list[str]) \-> None
 .PP
-Accept WebSocket connections on a path. handler(connection, event, data) runs on the program's thread: event is "open" (data ""), "text" (data is a str), "binary" (data is a list[int]) or "close" (data ""). protocols are the sub\-protocols the server accepts; the first one the client also offers is chosen.
+Accept WebSocket connections on a path. handler(connection, event, data) runs on the program's thread: event is a WebSocketEvent: OPEN (data None), TEXT (data is a str), BINARY (data is a list[int]) or CLOSE (data None). protocols are the sub\-protocols the server accepts; the first one the client also offers is chosen.
 .SH METHOD
-.B Server.webSocketPing(seconds: int) \-> None
+.B Server.set_websocket_ping(seconds: int) \-> None
 .PP
 How often the server pings its WebSocket clients to keep the connections alive (0: never).
 .SH METHOD
@@ -394,7 +638,7 @@ The WebSocket connections that are open now, for sending one message to all of t
 .SH CLASS
 .B Http.WebSocketConnection
 .PP
-One client connected to a WebSocket route of a Server. Field: request (the ServerRequest that opened it). Given to the route's handler. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+One client connected to a WebSocket route of a Server. Field: request (the Request that opened it). Given to the route's handler. close() disconnects it too. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 .SH METHOD
 .B WebSocketConnection.close() \-> None
 .PP
@@ -408,21 +652,29 @@ True once the resource was released.
 .PP
 Send a text message to this client.
 .SH METHOD
-.B WebSocketConnection.sendBytes(data: list[int]) \-> None
+.B WebSocketConnection.send_bytes(data: list[int]) \-> None
 .PP
 Send a binary message to this client.
 .SH METHOD
-.B WebSocketConnection.end(code?: int, reason?: str) \-> None
+.B WebSocketConnection.disconnect(code?: int, reason?: str) \-> None
 .PP
-Close the connection from the server's side (code default 1000, normal). The handler then gets the "close" event.
+Close the connection from the server's side (code default CloseCode.NORMAL); returns at once. The handler then gets the CLOSE event.
 .SH METHOD
-.B WebSocketConnection.isOpen() \-> bool
+.B WebSocketConnection.is_open() \-> bool
 .PP
 True while the client is connected.
 .SH CLASS
+.B Http.WebSocketMessage
+.PP
+A message read from a WebSocket: the fields type (WebSocketEvent.TEXT or BINARY) and data (a str, or a list[int]).
+.SH CLASS
 .B Http.WebSocketClient
 .PP
-A WebSocket connection to a server. Made by Http.WebSocket. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+A WebSocket connection to a server: WebSocketClient("ws://host/path"), settings, then connect(). It is closed when the last reference dies, or with close(). Owns a resource: released by close(), by `delete`, or when the last reference dies.
+.SH CONSTRUCTOR
+.B Http.WebSocketClient(url: str) \-> WebSocketClient
+.PP
+url is "ws://host:port/path" or "wss://host:port/path". Nothing is sent until connect().
 .SH METHOD
 .B WebSocketClient.close() \-> None
 .PP
@@ -432,23 +684,55 @@ Release the resource now. Safe to call twice.
 .PP
 True once the resource was released.
 .SH METHOD
+.B WebSocketClient.set_headers(headers: dict) \-> None
+.PP
+Headers of the handshake; "Sec\-WebSocket\-Protocol" asks for sub\-protocols. Before connect().
+.SH METHOD
+.B WebSocketClient.set_read_timeout(seconds: float) \-> None
+.PP
+How long read() waits for a message (default 300). Before connect().
+.SH METHOD
+.B WebSocketClient.set_write_timeout(seconds: float) \-> None
+.PP
+How long a send may take. Before connect().
+.SH METHOD
+.B WebSocketClient.set_ping_interval(seconds: int) \-> None
+.PP
+Seconds between pings that keep the connection alive (0: never). Before connect().
+.SH METHOD
+.B WebSocketClient.set_verify(on: bool) \-> None
+.PP
+Check the server's certificate of a wss:// address (default true). With the check on, connect by host name: the underlying library does not match a certificate against an IP address here.
+.SH METHOD
+.B WebSocketClient.set_ca_pem(pem: str) \-> None
+.PP
+Trust the certificate authorities in this PEM text.
+.SH METHOD
+.B WebSocketClient.set_ca_file(file: str) \-> None
+.PP
+Trust the authorities in a PEM file.
+.SH METHOD
+.B WebSocketClient.connect() \-> None
+.PP
+Connect and do the handshake. Raises IOError when there is no server, the handshake is refused, or the certificate is not accepted.
+.SH METHOD
 .B WebSocketClient.send(text: str) \-> None
 .PP
 Send a text message.
 .SH METHOD
-.B WebSocketClient.sendBytes(data: list[int]) \-> None
+.B WebSocketClient.send_bytes(data: list[int]) \-> None
 .PP
 Send a binary message.
 .SH METHOD
-.B WebSocketClient.read() \-> dict
+.B WebSocketClient.read() \-> WebSocketMessage | None
 .PP
-Wait for the next message: {"type": "text", "data": str} or {"type": "binary", "data": list[int]}. None when the connection has closed. Raises TimeoutError when nothing arrives within the "timeout" option.
+Wait for the next message. None when the connection has closed. Raises TimeoutError when nothing arrives within the read timeout.
 .SH METHOD
-.B WebSocketClient.end(code?: int, reason?: str) \-> None
+.B WebSocketClient.disconnect(code?: int, reason?: str) \-> None
 .PP
-Close the connection (code default 1000, normal).
+Close the connection (code default CloseCode.NORMAL).
 .SH METHOD
-.B WebSocketClient.isOpen() \-> bool
+.B WebSocketClient.is_open() \-> bool
 .PP
 True while the connection is open.
 .SH METHOD

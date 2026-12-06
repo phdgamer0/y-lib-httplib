@@ -1,0 +1,42 @@
+[Http] the handler of GET /fail failed: ValueError: oops
+[Http] the handler of GET /fail failed: ValueError: oops
+[Http] the handler of GET /fail failed: ValueError: oops
+[Http] the handler of GET /fail failed: ValueError: oops
+[Http] the before_routing function failed: TypeError: the before_routing function must return Http.HookResult.HANDLED or UNHANDLED (or None), got str
+hello a yes ymm
+401 <h1>401 for /secret</h1> secret data
+*
+404 <h1>404 for /nowhere</h1> text/html
+<h1>500 for /fail</h1> 413
+range test: 0123456789 1 max-age=60 text/css application/x-zzz
+206 true 01234 bytes 12-16/23
+range test: 0123456789 text/x-custom
+true false 404
+true 5000 true
+gzip true
+600
+secret data hello kept true
+404 hello req 200
+hello mapped
+through a dead proxy: true
+too big: true
+hello fast
+Http.Client.get: the request was cancelled (a progress function said stop, or failed)
+["GET /hello?name=log 200", "POST /sink 200"] [true]
+13
+404
+200 true OK chunked piece 1;piece 2;piece 3; true true
+100 50 4850
+4
+text/event-stream message first true update two
+lines 7 1500 raw 7 None
+["event: x", "id: 9", "data: a", "data: b", "", ""]
+["route /hello", "GET /hello 200", "GET /secret 401", "GET /secret 401", "route /secret", "GET /secret 200", "route /cors", "GET /cors 200", "GET /nowhere 404", "route /fail", "GET /fail 500", "POST /sink 413", "GET /files/digits.txt 200", "GET /files/style.css 200", "GET /files/data.zzz 200", "GET /files/digits.txt 206", "route /file", "GET /file 200", "route /filetyped", "GET /filetyped 200", "GET /files/digits.txt 404", "route /big", "GET /big 200", "route /big", "GET /big 200", "route /sink", "POST /sink 200", "route /secret", "GET /secret 200", "route /hello", "GET /hello 200", "POST /hello 404", "route /hello", "GET /hello 200", "route /hello", "HEAD /hello 200", "route /hello", "GET /hello 200", "route /big", "GET /big 200", "route /hello", "GET /hello 200", "route /big", "GET /big 200", "route /hello", "GET /hello 200", "route /sink", "POST /sink 200", "route /sink", "POST /sink 200", "PUT /sink 404", "route /stream", "GET /stream 200", "route /big", "GET /big 200", "route /sink", "POST /sink 200", "route /events", "GET /events 200"]
+418 hello ok 500
+503 caught: ValueError: oops
+503
+200
+true
+127.0.0.1 203.0.113.9
+["GET /ip 200", "GET /ip 200"]
+::1

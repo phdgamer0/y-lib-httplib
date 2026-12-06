@@ -1,40 +1,88 @@
-[Http] the handler of POST /echo failed: KeyError: Key not found: content-type
 [Http] the handler of GET /broken failed: ValueError: handler bug
 [Http] the handler of GET /broken failed: ValueError: handler bug
-[Http] the handler of GET /bad failed: TypeError: the handler of GET /bad must return a str, None, or a dict with "status", "body", "type", "headers", "file" or "stream"; got int
+[Http] the handler of GET /badstatus failed: ValueError: the handler of GET /badstatus: response.status must be an int from 100 to 599, got 99
+[Http] the handler of GET /badbody failed: TypeError: the handler of GET /badbody: response.body must be a str or a list[int], got int
 0 false false
 true true true
-200 true hello ada text/plain; charset=utf-8 text/plain; charset=utf-8 absent
-hello a b&c 2
+true 127.0.0.1 true false
+200 true OK hello ada text/plain; charset=utf-8 text/plain; charset=utf-8 absent true false HTTP/1.1
+true true 0
+hello a b&c hello in 3
 {"id": "42", "method": "GET"} application/json {"id": "7", "method": "DELETE"}
-201 true {"k": 1} application/json 8
-put body hi 500
-500 Internal Server Error
-204 500 404 false
-hello moved 302 /hello?name=moved
-report|upload.bin|upload me
-Bearer abc Basic dTpw Custom x
-text/html; charset=utf-8 static file true hello req
+n=123;m=abc
+201 true true {"k": 1} application/json 8 true/yes/[123, 34, 107, 34, 58, 32, 49, 125]
+put body hi 201 r
+201 text/x-t str method
+500 Internal Server Error 500 500
+204 404 false 404
+hello moved hello permanent
+302 /hello?name=moved  301
+x y|2|false 1|2|false
+doc upload.bin application/octet-stream 9 true
+report|upload.bin|upload me|application/octet-stream|ab|9
+true
+Bearer abc
+Basic dTpw
+Custom x
+Per call
+text/html; charset=utf-8 static file true 200
+/info /info HTTP/1.1 /info 127.0.0.1 127.0.0.1 true None true true
+[[0, 9]] bytes=5- bytes=-4
 200 true true
 [104, 101, 108, 108, 111, 32, 120]
 false
-IOError: true
-Server is closed
-true hello tls
-refused without the authority: true
-hello unchecked
-Http.Server: the key does not belong to the certificate
-Http.Server: certPem is not a certificate in PEM form
-Http.Server: give certPem and keyPem together (and clientCaPem only with them), or nothing
-Http.Get: the url must start with http:// or https://, got 'ftp://x'
-Http.Get: the url has no host: 'http://'
+503
 IOError: true
 true
-Http.Get: option "timeout" must be a number of seconds
-Http.Get: option "timeout" must be greater than 0
-Http.PostForm: cannot open 'missing.bin'
-Http.Server.Get: argument 2 'handler' must be function, got int
+Server is closed
+hello prefix true
+Http.Client.get: the path must start with "/", got 'hello'
+hello plain
+a%20b%26c%2Fd%3F%C3%A9 true
+/a%20b/%C3%A9 /a b/é
+["a=x%20y", "n=5", "t=true"]
+{"b" : "x y", "a" : "1"}
+Not Found OK false text/css application/octet-stream
+true true 0 GET 404 6 3 1000 1 772
+Http.Client: the url must start with http:// or https://, got 'ftp://x'
+Http.Client: the url has no host: 'http://'
+Http.Client: the base url takes no query or fragment; pass them with each request: 'http://x/p?q=1'
+IOError: true
+Http.Client.set_timeout: the seconds must be greater than 0
+Http.Client.set_timeout: argument 1 'seconds' must be float, got str
+Http.Client.set_proxy: port must be from 1 to 65535
+Http.Client.set_max_body: bytes must not be negative
+Http.Client.set_ca_pem: the text holds no certificate in PEM form
+Http.Client.set_certificate: a client certificate or a TLS version needs an https address
+Http.Client.set_tls_versions: highest is lower than lowest
+Http.Client.get: params: the keys must be str
+Http.Client.post_multipart: argument 2 'items' must be list[FormItem], got list
+Http.Client.request: argument 1 'method' must be Method | str, got int
+Http.Client.request: 'BAD METHOD' is not a method name
+Http.Client.upload: the method must be POST, PUT or PATCH
+Http.FormItem.from_file: cannot open 'missing.bin'
+Http.FormItem: every element must be an int from 0 to 255
+Http.Server.get: argument 2 'handler' must be function, got int
+Http.Server.get: argument 1 'pattern' must be str, got int
+Http.Server.route: cannot route TRACE (use GET, POST, PUT, PATCH, DELETE or OPTIONS)
+Http.Server.route: argument 1 'method' must be Method, got int
 Http.Server.start: port must be from 0 to 65535, got 70000
 Http.Server.mount: 'no_such_folder' is not a folder
-a%20b%26c%2Fd%3F%C3%A9 true
-handled in order, on this thread: 8
+Http.Server.set_max_body: bytes must not be negative
+Http.Server.set_keep_alive: both values must be at least 1
+Http.Server.set_read_timeout: the seconds must be greater than 0
+Http.Server.set_workers: count must be from 1 to 1024
+Http.Server.set_tls_versions: this is not an HTTPS server
+Http.Server.update_certificates: this is not an HTTPS server
+Http.Server.set_trusted_proxies: argument 1 'addresses' must be list[str], got list
+Http.Server.websocket: argument 3 'protocols' must be list[str], got str
+Http.Server: give cert_pem and key_pem together (client_ca_pem and key_password only with them), or nothing
+Http.Server: give cert_pem and key_pem together (client_ca_pem and key_password only with them), or nothing
+Http.Server: cert_pem is not a certificate in PEM form
+Http.Server.start: the server was already started
+Server is closed
+still open
+Client is closed
+Http.Client: argument 1 'base_url' must be str, got int
+Http.Client takes 1 argument(s), got 0
+handled in order, on this thread: 10

@@ -1,77 +1,97 @@
 MODULE: Socket
-PURPOSE: TCP and UDP sockets. Data is a str (taken as its bytes) or a list of ints from 0 to 255.
+PURPOSE: TCP, UDP and Unix-domain sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.
 
 Import:
     import Socket
     import * from Socket
 
 ----------------------------------------------------------------------------
-FUNCTION: Socket.create(family: int, type: int, protocol?: int) -> Socket
-    A new socket: family AF_INET or AF_INET6, type SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), protocol default 0.
+FUNCTION: Socket.resolve(host: str, port?: int, family?: Family, type?: Type) -> list[Address]
+    Look a host name up: every address it has, as Address objects (family default UNSPEC: IPv4 and IPv6; type default STREAM).
 
 ----------------------------------------------------------------------------
-FUNCTION: Socket.tcp(host: str, port: int, timeout?: float) -> Socket
-    A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout in seconds applies to later send and recv calls.
+FUNCTION: Socket.reverse_lookup(address: str) -> str
+    The host name of an IP address (raises IOError when there is none).
 
 ----------------------------------------------------------------------------
-VALUE: Socket.AF_INET: int
-    The system constant of the same name.
+FUNCTION: Socket.get_host_name() -> str
+    The name of this machine.
 
 ----------------------------------------------------------------------------
-VALUE: Socket.AF_INET6: int
-    The system constant of the same name.
+FUNCTION: Socket.is_ip_address(text: str) -> bool
+    True when the text is an IPv4 or IPv6 address (not a host name).
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SOCK_STREAM: int
-    The system constant of the same name.
+FUNCTION: Socket.select(readable: list[Socket], writable?: list[Socket], errors?: list[Socket], timeout?: float) -> list[list[Socket]]
+    Wait until a socket of the first list can be read (or accepted from, or has hung up), a socket of the second can be written, or a socket of the third has an error. Returns [readable, writable, errors], each the sockets that are ready. Without timeout it waits for ever; with 0 it only looks.
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SOCK_DGRAM: int
-    The system constant of the same name.
+ENUM: Socket.Family
+    Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; not on Windows), UNSPEC (either; only for resolve). Members: INET = 2, INET6 = 10, UNSPEC = 0, UNIX = 1
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SOCK_RAW: int
-    The system constant of the same name.
+ENUM: Socket.Type
+    Socket types: STREAM (TCP), DGRAM (UDP), RAW. Members: STREAM = 1, DGRAM = 2, RAW = 3
 
 ----------------------------------------------------------------------------
-VALUE: Socket.IPPROTO_TCP: int
-    The system constant of the same name.
+ENUM: Socket.Protocol
+    Protocols for Socket(...): DEFAULT (the usual one for the type), TCP, UDP, ICMP, ICMPV6. Members: DEFAULT = 0, TCP = 6, UDP = 17, ICMP = 1, ICMPV6 = 58
 
 ----------------------------------------------------------------------------
-VALUE: Socket.IPPROTO_UDP: int
-    The system constant of the same name.
+ENUM: Socket.Shutdown
+    What shutdown() ends: READ, WRITE or BOTH. Members: READ = 0, WRITE = 1, BOTH = 2
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SOL_SOCKET: int
-    The system constant of the same name.
+ENUM: Socket.MessageFlag
+    Flags for send and recv, given one after another: PEEK (look without taking), WAIT_ALL, DONT_WAIT, OOB (out-of-band data), TRUNC. Members: PEEK = 2, OOB = 1, WAIT_ALL = 256, DONT_WAIT = 64, TRUNC = 32
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SO_REUSEADDR: int
-    The system constant of the same name.
+ENUM: Socket.Option
+    Socket options for set_option and get_option. ERROR (the pending error, then cleared) and TYPE can only be read. Members: REUSE_ADDR = 65538, REUSE_PORT = 65551, BROADCAST = 65542, KEEP_ALIVE = 65545, OOB_INLINE = 65546, RCV_BUF = 65544, SND_BUF = 65543, ERROR = 65540, TYPE = 65539, TCP_NODELAY = 393217, TCP_KEEP_IDLE = 393220, TCP_KEEP_INTERVAL = 393221, TCP_KEEP_COUNT = 393222, IP_TTL = 2, IP_MULTICAST_TTL = 33, IP_MULTICAST_LOOP = 34, IPV6_V6ONLY = 2687002, IPV6_MULTICAST_HOPS = 2686994
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SO_BROADCAST: int
-    The system constant of the same name.
+CLASS: Socket.Address
+    A network address: the fields host (a name or an IP address; for a Unix socket the path) and port (int).
+
+
+CONSTRUCTOR: Socket.Address(host: str, port?: int) -> Address
+    Address("127.0.0.1", 8080). port defaults to 0.
+
+
+METHOD: Address.to_str() -> str
+    "host:port" ("[host]:port" for an IPv6 address).
 
 ----------------------------------------------------------------------------
-VALUE: Socket.SO_KEEPALIVE: int
-    The system constant of the same name.
+CLASS: Socket.Datagram
+    One UDP datagram received: the fields data (str) and address (the sender's Address).
 
-----------------------------------------------------------------------------
-VALUE: Socket.SO_RCVBUF: int
-    The system constant of the same name.
 
-----------------------------------------------------------------------------
-VALUE: Socket.SO_SNDBUF: int
-    The system constant of the same name.
-
-----------------------------------------------------------------------------
-VALUE: Socket.TCP_NODELAY: int
-    The system constant of the same name.
+METHOD: Datagram.bytes() -> list[int]
+    The data as bytes.
 
 ----------------------------------------------------------------------------
 CLASS: Socket.Socket
-    One socket. It is closed by close(), by `delete`, or when the last reference dies. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls wait until done; set_timeout makes them raise TimeoutError instead, set_blocking(false) makes them return or raise at once. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+
+
+CONSTRUCTOR: Socket.Socket(family: Family, type: Type, protocol?: Protocol) -> Socket
+    A new socket: family INET or INET6 (or UNIX), type STREAM (TCP) or DGRAM (UDP).
+
+
+STATIC: Socket.connect_tcp(host: str, port: int, timeout?: float) -> Socket
+    A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout (seconds) limits the connecting and is kept for later calls.
+
+
+STATIC: Socket.listen_tcp(host: str, port: int, backlog?: int) -> Socket
+    A TCP socket that listens on host and port (host "" is every interface, port 0 picks a free one: see local_address). Address reuse is on.
+
+
+STATIC: Socket.bind_udp(host: str, port: int) -> Socket
+    A UDP socket bound to host and port (host "" is every interface, port 0 picks a free one).
+
+
+STATIC: Socket.pair(type?: Type) -> list[Socket]
+    Two Unix-domain sockets connected to each other (type STREAM by default). Not on Windows.
 
 
 METHOD: Socket.close() -> None
@@ -82,8 +102,8 @@ METHOD: Socket.closed() -> bool
     True once the resource was released.
 
 
-METHOD: Socket.bind(host: str, port: int) -> None
-    Give the socket a local address. host "" means every interface; port 0 lets the system pick one (see localAddress).
+METHOD: Socket.bind(host: Address | str, port?: int) -> None
+    Give the socket a local address: an Address, or a host and a port. Host "" means every interface; port 0 lets the system pick one (see local_address). For a Unix socket host is the path.
 
 
 METHOD: Socket.listen(backlog?: int) -> None
@@ -91,56 +111,108 @@ METHOD: Socket.listen(backlog?: int) -> None
 
 
 METHOD: Socket.accept() -> Socket
-    The next incoming TCP connection, as a new socket. Blocks until one arrives.
+    The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives, or raises TimeoutError.
 
 
-METHOD: Socket.connect(host: str, port: int) -> None
-    Connect to a remote address.
+METHOD: Socket.connect(host: Address | str, port?: int) -> None
+    Connect to a remote address: an Address, or a host (a name is looked up) and a port. With a timeout set it gives up after that long (TimeoutError); a non-blocking socket returns while the connection is under way (wait_writable, then get_option(Option.ERROR)).
 
 
-METHOD: Socket.send(data: str | list[int]) -> int
+METHOD: Socket.send(data: str | list[int], *flags: MessageFlag) -> int
     Send data; returns how many bytes were taken (may be fewer than given).
 
 
-METHOD: Socket.sendAll(data: str | list[int]) -> None
+METHOD: Socket.send_all(data: str | list[int], *flags: MessageFlag) -> None
     Send all of the data, in as many pieces as it takes.
 
 
-METHOD: Socket.recv(size: int) -> str
+METHOD: Socket.recv(size: int, *flags: MessageFlag) -> str
     Up to size bytes as a str. "" means the other side closed the connection.
 
 
-METHOD: Socket.recvBytes(size: int) -> list[int]
+METHOD: Socket.recv_bytes(size: int, *flags: MessageFlag) -> list[int]
     Up to size bytes as a list of ints. An empty list means the other side closed the connection.
 
 
-METHOD: Socket.sendTo(data: str | list[int], host: str, port: int) -> int
-    Send one UDP datagram to an address.
+METHOD: Socket.recv_exact(size: int) -> str
+    Exactly size bytes as a str, waiting for all of them. Raises IOError when the other side closes first.
 
 
-METHOD: Socket.recvFrom(size: int) -> dict
-    One UDP datagram: {"data": str, "host": str, "port": int}.
+METHOD: Socket.recv_exact_bytes(size: int) -> list[int]
+    Exactly size bytes as a list of ints.
 
 
-METHOD: Socket.setblocking(blocking: bool) -> None
-    false: a call that would wait raises TimeoutError at once.
+METHOD: Socket.send_to(data: str | list[int], address: Address, *flags: MessageFlag) -> int
+    Send one UDP datagram to an Address.
 
 
-METHOD: Socket.setTimeout(seconds: float) -> None
-    recv, accept and send raise TimeoutError after this many seconds (0: wait for ever).
+METHOD: Socket.recv_from(size: int, *flags: MessageFlag) -> Datagram
+    One UDP datagram, as a Datagram with the fields data and address.
 
 
-METHOD: Socket.setsockopt(level: int, option: int, value: int) -> None
-    Set an integer socket option, for example (SOL_SOCKET, SO_REUSEADDR, 1).
+METHOD: Socket.set_blocking(blocking: bool) -> None
+    false: a call that would wait raises TimeoutError at once; true is the default.
 
 
-METHOD: Socket.shutdown() -> None
-    Tell the other side that no more data will be sent; data can still be received.
+METHOD: Socket.set_timeout(seconds: float | None) -> None
+    recv, accept, send and connect raise TimeoutError after this many seconds; None waits for ever (the default).
 
 
-METHOD: Socket.localAddress() -> dict
-    This end's {"host", "port"}.
+METHOD: Socket.timeout() -> float | None
+    The timeout set with set_timeout, or None.
 
 
-METHOD: Socket.peerAddress() -> dict
-    The other end's {"host", "port"}.
+METHOD: Socket.wait_readable(timeout?: float) -> bool
+    Wait until the socket can be read (data arrived, a connection waits to be accepted, or the other side closed). False when timeout seconds pass first; without timeout it waits for ever.
+
+
+METHOD: Socket.wait_writable(timeout?: float) -> bool
+    Wait until the socket can be written (or a non-blocking connect is done). False when timeout seconds pass first.
+
+
+METHOD: Socket.set_option(option: Option, value: int | bool) -> None
+    Set an integer socket option, for example set_option(Option.REUSE_ADDR, true).
+
+
+METHOD: Socket.get_option(option: Option) -> int
+    The value of an integer socket option.
+
+
+METHOD: Socket.set_linger(on: bool, seconds?: int) -> None
+    With on, close() waits up to seconds (default 0: resets the connection at once) for unsent data.
+
+
+METHOD: Socket.shutdown(how?: Shutdown) -> None
+    Tell the other side that no more data will be sent (default Shutdown.WRITE); data can still be received.
+
+
+METHOD: Socket.local_address() -> Address
+    This end's Address.
+
+
+METHOD: Socket.peer_address() -> Address
+    The other end's Address.
+
+
+METHOD: Socket.family() -> Family
+    The socket's address family.
+
+
+METHOD: Socket.type() -> Type
+    The socket's type.
+
+
+METHOD: Socket.fileno() -> int
+    The operating system's number of the socket.
+
+
+METHOD: Socket.available() -> int
+    How many bytes can be read without waiting.
+
+
+METHOD: Socket.join_multicast(group: str, interface?: str) -> None
+    Receive the datagrams sent to a multicast group (an IP address). interface is a local IPv4 address, or for IPv6 an interface name.
+
+
+METHOD: Socket.leave_multicast(group: str, interface?: str) -> None
+    Stop receiving a multicast group.

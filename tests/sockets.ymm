@@ -1,71 +1,164 @@
 import Socket
 
-define function tcp(): {
-    let server = Socket.create(Socket.AF_INET, Socket.SOCK_STREAM)
-    server.setsockopt(Socket.SOL_SOCKET, Socket.SO_REUSEADDR, 1)
-    server.bind("127.0.0.1", 0)
-    server.listen()
-    let port = server.localAddress()["port"]
-    println(server.localAddress()["host"], port > 0)
+let F = Socket.Family
+let T = Socket.Type
+let O = Socket.Option
 
-    let client = Socket.tcp("127.0.0.1", port, 2.0)
+define function tcp(): {
+    let server = Socket.Socket.listen_tcp("127.0.0.1", 0)
+    let addr = server.local_address()
+    println(addr.host, addr.port > 0, addr.to_str() === "127.0.0.1:" + string(addr.port), server.family() === F.INET, server.type() === T.STREAM)
+
+    let client = Socket.Socket.connect_tcp("127.0.0.1", addr.port, 2.0)
     let conn = server.accept()
-    println(conn.peerAddress()["host"], client.peerAddress()["port"] === port)
+    println(conn.peer_address().host, client.peer_address().port === addr.port, client.timeout(), conn.timeout())
     println(client.send("ping"), conn.recv(100))
-    conn.sendAll([112, 111, 110, 103])
-    println(client.recvBytes(100))
-    client.sendAll("a longer message")
+    conn.send_all([112, 111, 110, 103])
+    println(client.recv_bytes(100))
+    client.send_all("a longer message")
     println(conn.recv(8), conn.recv(100))
-    client.setTimeout(0.1)
-    try: { client.recv(10) } catch TimeoutError as e do: { println("timeout:", e.message) }
-    client.setblocking(false)
+    conn.send_all("exactly ten")
+    println(client.recv_exact(5), client.recv_exact_bytes(2), client.available())
+    println(client.recv(100, Socket.MessageFlag.PEEK), client.recv(100))
+    client.set_timeout(0.1)
+    try: { client.recv(10) } catch TimeoutError as e do: { println("timeout:", e.message.startswith("Socket.Socket.recv: cannot receive: nothing arrived within 0.1 s")) }
+    client.set_timeout(None)
+    println(client.timeout())
+    client.set_blocking(false)
     try: { client.recv(10) } catch TimeoutError as _e do: { println("would block") }
+    println(client.wait_readable(0.05), conn.wait_writable(1))
     conn.shutdown()
-    client.setblocking(true)
-    println(client.recv(10) === "")
+    client.set_blocking(true)
+    println(client.wait_readable(1), client.recv(10) === "")
+    try: { conn.send_all("x") } catch IOError as e do: { println(e.message) }
     conn.close()
+    println(conn.closed())
     client.close()
     println(client.closed())
     try: { client.send("x") } catch Error as e do: { println(e.message) }
 
-    let c2 = Socket.create(Socket.AF_INET, Socket.SOCK_STREAM)
-    c2.connect("localhost", port)
+    ~ connect with a host name, an Address, and the options
+    let c2 = Socket.Socket(F.INET, T.STREAM)
+    c2.set_option(O.TCP_NODELAY, true)
+    c2.set_option(O.KEEP_ALIVE, 1)
+    println(c2.get_option(O.TCP_NODELAY) > 0, c2.get_option(O.KEEP_ALIVE) > 0, c2.get_option(O.ERROR), c2.get_option(O.TYPE) === T.STREAM)
+    c2.connect("localhost", addr.port)
     let conn2 = server.accept()
-    c2.sendAll("by name")
+    c2.send_all("by name")
     println(conn2.recv(100))
+    let c3 = Socket.Socket(F.INET, T.STREAM)
+    c3.connect(Socket.Address("127.0.0.1", addr.port))
+    let conn3 = server.accept()
+    c3.send_all("by address")
+    println(conn3.recv(100))
+    c3.set_linger(true, 1)
+    c3.set_linger(false)
+    println(c2.fileno() > 2, c2.fileno() !== c3.fileno())
+
+    ~ select
+    let none = Socket.select([server], None, None, 0.05)
+    println(length(none[0]), length(none[1]), length(none[2]))
+    let c4 = Socket.Socket.connect_tcp("127.0.0.1", addr.port)
+    let ready = Socket.select([server, conn2], [c4], [], 1)
+    println(length(ready[0]), ready[0][0].fileno() === server.fileno(), length(ready[1]), length(ready[2]))
+    let conn4 = server.accept()
+    c4.close()
+    conn4.close()
+    conn3.close()
+    c3.close()
     server.close()
-    try: { Socket.tcp("127.0.0.1", port, 1.0) } catch IOError as e do: { println("refused:", e.message.startswith("Socket.tcp: cannot connect to 127.0.0.1:")) }
+    ~ a refused connection, and a timed-out accept
+    try: { Socket.Socket.connect_tcp("127.0.0.1", addr.port, 1.0) } catch IOError as e do: { println("refused:", e.message.startswith("Socket.Socket.connect_tcp: cannot connect to 127.0.0.1:")) }
+    let lonely = Socket.Socket.listen_tcp("127.0.0.1", 0, 4)
+    lonely.set_timeout(0.1)
+    try: { lonely.accept() } catch TimeoutError as e do: { println("accept:", e.message.startswith("Socket.Socket.accept: cannot accept: nothing arrived")) }
 }
 
 define function udp(): {
-    let a = Socket.create(Socket.AF_INET, Socket.SOCK_DGRAM)
-    let b = Socket.create(Socket.AF_INET, Socket.SOCK_DGRAM)
-    a.bind("127.0.0.1", 0)
+    let a = Socket.Socket.bind_udp("127.0.0.1", 0)
+    let b = Socket.Socket(F.INET, T.DGRAM)
     b.bind("127.0.0.1", 0)
-    let pa = a.localAddress()["port"]
-    let pb = b.localAddress()["port"]
-    println(b.sendTo("datagram", "127.0.0.1", pa))
-    let got = a.recvFrom(1500)
-    println(got["data"], got["host"], got["port"] === pb)
-    a.sendTo([1, 2, 3], got["host"], got["port"])
-    println(length(b.recvFrom(1500)["data"]))
+    let pa = a.local_address()
+    let pb = b.local_address()
+    println(a.type() === T.DGRAM, b.send_to("datagram", pa))
+    let got = a.recv_from(1500)
+    println(got.data, got.address.host, got.address.port === pb.port, got.bytes()[0])
+    a.send_to([1, 2, 3], got.address)
+    println(length(b.recv_from(1500).data))
+    println(b.send_to("peek", pa), a.recv_from(100, Socket.MessageFlag.PEEK).data, a.recv_from(100).data)
+    a.set_option(O.RCV_BUF, 65536)
+    println(a.get_option(O.RCV_BUF) > 0, a.available())
+    a.set_timeout(0.1)
+    try: { a.recv_from(10) } catch TimeoutError as _e do: { println("no datagram") }
+    ~ broadcast and multicast options
+    a.set_option(O.BROADCAST, true)
+    a.set_option(O.IP_MULTICAST_TTL, 1)
+    a.set_option(O.IP_MULTICAST_LOOP, true)
+    try: { a.join_multicast("239.255.0.1") } catch IOError as _e do: { println("join failed here (no multicast route)") }
+    try: { a.join_multicast("127.0.0.1") } catch Error as _e do: { println("not a multicast group") }
+    try: { a.join_multicast("nonsense") } catch Error as e do: { println(e.message) }
+    try: { a.leave_multicast("239.255.0.1") } catch Error as _e do: { println("not a member") }
+}
+
+define function families(): {
+    let v6 = Socket.Socket(F.INET6, T.STREAM)
+    v6.set_option(O.IPV6_V6ONLY, true)
+    v6.bind("::1", 0)
+    println(v6.local_address().host, v6.family() === F.INET6)
+    let l6 = Socket.Socket.listen_tcp("::1", 0)
+    let c6 = Socket.Socket.connect_tcp("::1", l6.local_address().port)
+    println(l6.accept().peer_address().to_str().startswith("[::1]:"), c6.peer_address().host)
+    let twins = Socket.Socket.pair()
+    twins[0].send_all("through a pair")
+    println(twins[1].recv(100), twins[0].family() === F.UNIX)
+    let u = Socket.Socket(F.UNIX, T.STREAM)
+    u.bind("/tmp/ymm-socket-test.sock")
+    u.listen()
+    let uc = Socket.Socket(F.UNIX, T.STREAM)
+    uc.connect("/tmp/ymm-socket-test.sock")
+    let ua = u.accept()
+    uc.send_all("unix")
+    println(ua.recv(10), u.local_address().host)
+    u.close()
+    let found = Socket.resolve("localhost", 80)
+    println(length(found) > 0, found[0].port, Socket.resolve("127.0.0.1", 9, F.INET, T.DGRAM)[0].to_str())
+    println(Socket.is_ip_address("10.0.0.1"), Socket.is_ip_address("::1"), Socket.is_ip_address("example.org"))
+    println(length(Socket.get_host_name()) > 0, Socket.reverse_lookup("127.0.0.1") === "localhost")
 }
 
 define function errors(): {
-    try: { Socket.tcp("no-such-host.invalid", 80) } catch IOError as e do: { println(e.message.startswith("Socket.tcp: cannot find the address 'no-such-host.invalid'")) }
-    let s = Socket.create(Socket.AF_INET, Socket.SOCK_STREAM)
+    try: { Socket.Socket.connect_tcp("no-such-host.invalid", 80) } catch IOError as e do: { println(e.message.startswith("Socket.Socket.connect_tcp: cannot find the address 'no-such-host.invalid'")) }
+    try: { Socket.resolve("no-such-host.invalid") } catch IOError as e do: { println(e.message.startswith("Socket.resolve: cannot find the address")) }
+    try: { Socket.reverse_lookup("not an ip") } catch Error as e do: { println(e.message) }
+    let s = Socket.Socket(F.INET, T.STREAM)
     try: { s.bind("127.0.0.1", 99999) } catch Error as e do: { println(e.message) }
     try: { s.recv(0) } catch Error as e do: { println(e.message) }
     try: { s.send(5) } catch Error as e do: { println(e.message) }
-    try: { s.peerAddress() } catch IOError as e do: { println(e.message.startswith("Socket.Socket.peerAddress: the socket is not connected")) }
-    try: { s.sendAll([1, 999]) } catch Error as e do: { println(e.message) }
-    let v6 = Socket.create(Socket.AF_INET6, Socket.SOCK_STREAM)
-    v6.bind("::1", 0)
-    println(v6.localAddress()["host"])
+    try: { s.recv(10, 5) } catch Error as e do: { println(e.message) }
+    try: { s.peer_address() } catch IOError as e do: { println(e.message.startswith("Socket.Socket.peer_address: the socket is not connected")) }
+    try: { s.send_all([1, 999]) } catch Error as e do: { println(e.message) }
+    try: { s.set_timeout(-1) } catch Error as e do: { println(e.message) }
+    try: { s.set_option(5, 1) } catch Error as e do: { println(e.message) }
+    try: { s.set_linger(true, -1) } catch Error as e do: { println(e.message) }
+    try: { s.send_to("x", "127.0.0.1") } catch Error as e do: { println(e.message) }
+    try: { s.accept() } catch IOError as e do: { println(e.message.startswith("Socket.Socket.accept: cannot accept")) }
+    try: { Socket.Socket(F.UNSPEC, T.STREAM) } catch Error as e do: { println(e.message) }
+    try: { Socket.Socket(F.INET, 77) } catch Error as e do: { println(e.message) }
+    try: { Socket.Socket(F.UNIX, T.STREAM).bind("") } catch Error as e do: { println(e.message) }
+    try: { Socket.Socket.listen_tcp("127.0.0.1", 70000) } catch Error as e do: { println(e.message) }
+    try: { Socket.Socket.connect_tcp("127.0.0.1", 9, 0) } catch Error as e do: { println(e.message) }
+    try: { Socket.select([5]) } catch Error as e do: { println(e.message) }
+    try: { Socket.select([s], None, None, -1) } catch Error as e do: { println(e.message) }
+    try: { Socket.Address("h", -1) } catch Error as e do: { println(e.message) }
+    s.close()
+    try: { Socket.select([s]) } catch Error as e do: { println(e.message) }
+    try: { s.local_address() } catch Error as e do: { println(e.message) }
+    println(Socket.Address("::1", 5).to_str(), Socket.Address("h").port)
 }
 
 define function main(): {
     tcp()
     udp()
+    families()
     errors()
 }

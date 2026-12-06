@@ -1,0 +1,310 @@
+import Http
+
+let log = []
+let seen = []
+let reported = []
+let parts = ["one;", "two;", "three"]
+let sent = 0
+let pieces = 0
+let tick = 0
+let S = Http.Status
+
+define function hello(req, res): {
+    res.body = "hello " + req.query["name"]
+}
+define function big(_req, res): {
+    res.body = "abcdefghij" * 500
+}
+define function secret(_req, res): {
+    res.body = "secret data"
+}
+define function fail(_req, _res): {
+    throw ValueError("oops")
+}
+define function send_file(_req, res): {
+    res.set_file("site/digits.txt")
+}
+define function send_file_typed(_req, res): {
+    res.set_file("site/digits.txt", "text/x-custom")
+}
+define function next_piece(): {
+    pieces = pieces + 1
+    if pieces > 3: {
+        return None
+    }
+    return f"piece {pieces};"
+}
+define function streamed(_req, res): {
+    pieces = 0
+    res.set_stream(next_piece, "text/plain")
+}
+define function next_event(): {
+    tick = tick + 1
+    if tick === 1: { return Http.ServerEvent("first") }
+    if tick === 2: { return Http.ServerEvent("two\nlines", "update", "7", 1500) }
+    if tick === 3: { return "data: raw\n\n" }
+    return None
+}
+define function events(_req, res): {
+    tick = 0
+    res.set_events(next_event)
+}
+define function who(req, res): {
+    if req.client_cert === None: { res.body = "no certificate" }
+    else: { res.body = req.client_cert.name + " via " + req.sni }
+}
+define function remote(req, res): {
+    res.body = req.remote_addr
+}
+define function sink(req, res): {
+    res.body = string(length(req.body))
+}
+
+~ hooks
+define function gate(req, res): {
+    if req.path === "/secret" and not req.has_header("x-key"): {
+        res.status = S.UNAUTHORIZED
+        res.body = "key needed"
+        return Http.HookResult.HANDLED
+    }
+    if req.path === "/cors": {
+        res.set_header("Access-Control-Allow-Origin", "*")
+        return Http.HookResult.UNHANDLED
+    }
+    return None
+}
+define function bool_gate(req, res): {
+    if req.path === "/teapot": {
+        res.status = S.IM_A_TEAPOT
+        return true
+    }
+    return false
+}
+define function bad_gate(_req, _res): {
+    return "maybe"
+}
+define function pass_gate(_req, _res): {
+    return Http.HookResult.UNHANDLED
+}
+define function only_routes(req, _res): {
+    log.append("route " + req.path)
+}
+define function add_header(_req, res): {
+    res.headers["X-After"] = "yes"
+}
+define function error_page(req, res): {
+    res.set_content(f"<h1>{res.status} for {req.path}</h1>", "text/html")
+}
+define function access(req, res): {
+    log.append(f"{Http.Method.name(req.method)} {req.path} {res.status}")
+}
+define function file_headers(_req, res): {
+    res.set_header("Cache-Control", "max-age=60")
+}
+define function on_exception(_req, res, message): {
+    res.status = S.SERVICE_UNAVAILABLE
+    res.body = "caught: " + message
+}
+define function expect(req): {
+    if req.header("content-length") === "8": { return S.PAYLOAD_TOO_LARGE }
+    return S.CONTINUE
+}
+
+define function hooks_and_options(): {
+    let s = Http.Server()
+    s.get("/hello", hello)
+    s.get("/big", big)
+    s.get("/secret", secret)
+    s.get("/cors", hello)
+    s.get("/teapot", hello)
+    s.get("/fail", fail)
+    s.get("/file", send_file)
+    s.get("/filetyped", send_file_typed)
+    s.get("/stream", streamed)
+    s.get("/events", events)
+    s.post("/sink", sink)
+    s.before_routing(gate)
+    s.before_handler(only_routes)
+    s.after_routing(add_header)
+    s.on_error(error_page)
+    s.on_log(access)
+    s.on_file_request(file_headers)
+    s.set_default_headers({"X-Server": "ymm"})
+    s.mount("/files", "site", {"X-Mounted": "1"})
+    s.set_mime_type("zzz", "application/x-zzz")
+    s.set_default_mime_type("application/x-unknown")
+    s.set_keep_alive(50, 1)
+    s.set_read_timeout(5.5)
+    s.set_write_timeout(5)
+    s.set_idle_interval(0.5)
+    s.set_no_delay(true)
+    s.set_max_body(1000)
+    s.set_workers(4)
+    let base = "http://127.0.0.1:" + string(s.start("127.0.0.1", 0))
+    let c = Http.Client(base)
+
+    ~ before_routing / before_handler / after_routing / default headers
+    let r = c.get("/hello", {"name": "a"})
+    println(r.body, r.headers["x-after"], r.headers["x-server"])
+    println(c.get("/secret").status, c.get("/secret").body, c.get("/secret", None, {"X-Key": "k"}).body)
+    println(c.get("/cors", {"name": "c"}).headers["access-control-allow-origin"])
+    ~ on_error: no route, a failed handler, a body over the limit
+    let nf = c.get("/nowhere")
+    println(nf.status, nf.body, nf.headers["content-type"])
+    println(c.get("/fail").body, c.post("/sink", "x" * 2000).status)
+    ~ static files: headers of the mount, on_file_request, content types, ranges, unmount
+    let f = c.get("/files/digits.txt")
+    println(f.body.strip(), f.headers["x-mounted"], f.headers["cache-control"], c.get("/files/style.css").headers["content-type"], c.get("/files/data.zzz").headers["content-type"])
+    let part = c.get("/files/digits.txt", None, {"Range": Http.range_header(12, 16)})
+    println(part.status, part.status === S.PARTIAL_CONTENT, part.body, part.headers["content-range"])
+    println(c.get("/file").body.strip(), c.get("/filetyped").headers["content-type"])
+    println(s.unmount("/files"), s.unmount("/files"), c.get("/files/digits.txt").status)
+    ~ compression: the server compresses when the client accepts it; the client unpacks
+    let z = c.get("/big", None, {"Accept-Encoding": "gzip"})
+    println(Http.Feature.GZIP is in Http.features(), length(z.body), z.has_header("content-encoding"))
+    c.set_decompress(false)
+    let raw = c.get("/big", None, {"Accept-Encoding": "gzip"})
+    println(raw.headers["content-encoding"], length(raw.body) < 200)
+    c.set_decompress(true)
+    c.set_compress(true)
+    println(c.post("/sink", "y" * 600).body)
+    c.set_compress(false)
+
+    ~ the client's connection settings
+    c.set_default_headers({"X-Key": "from client"})
+    c.set_timeout(5)
+    c.set_connection_timeout(5)
+    c.set_read_timeout(5.5)
+    c.set_write_timeout(5)
+    c.set_max_time(20)
+    c.set_keep_alive(true)
+    c.set_no_delay(true)
+    c.set_path_encode(true)
+    c.set_url_encode(true)
+    c.set_family(Http.Family.IPV4)
+    c.set_family(Http.Family.ANY)
+    c.set_max_body(100000)
+    c.set_host_map({"example.invalid": "127.0.0.1"})
+    c.set_verify(true)
+    c.set_verify_hostname(true)
+    c.set_digest_auth("u", "p")
+    c.set_proxy_basic_auth("pu", "pp")
+    c.set_proxy_digest_auth("pu", "pp")
+    c.set_proxy_bearer_token("tok")
+    println(c.get("/secret").body, c.get("/hello", {"name": "kept"}).body, c.is_connected())
+    println(c.post("/hello", "x").status, c.request("get", "/hello", None, None, None, {"name": "req"}).body, c.head("/hello?name=h").status)
+    let mapped = Http.Client("http://example.invalid:" + string(c.port()))
+    mapped.set_host_map({"example.invalid": "127.0.0.1"})
+    println(mapped.get("/hello", {"name": "mapped"}).body)
+    let proxied = Http.Client(base)
+    proxied.set_proxy("127.0.0.1", 1)
+    try: { proxied.get("/hello", {"name": "x"}) } catch IOError as e do: { println("through a dead proxy:", e.message.startswith("Http.Client.get: request to")) }
+    let limited = Http.Client(base)
+    limited.set_max_body(10)
+    try: { limited.get("/big") } catch IOError as e do: { println("too big:", e.message.startswith("Http.Client.get: request to")) }
+    let slow = Http.Client(base)
+    slow.set_max_time(0.2)
+    println(slow.get("/hello", {"name": "fast"}).body)
+
+    ~ progress and log functions
+    define function progress(done, total): {
+        seen.append(done > 0)
+        return true
+    }
+    define function stop_it(_done, _total): {
+        return false
+    }
+    c.on_download_progress(stop_it)
+    try: { c.get("/big") } catch IOError as e do: { println(e.message) }
+    c.on_download_progress(None)
+    define function logged(method, path, status): {
+        reported.append(method + " " + path + " " + string(status))
+    }
+    define function errored(message, path): {
+        reported.append("error " + message + " " + path)
+    }
+    c.on_log(logged)
+    c.on_error(errored)
+    c.on_upload_progress(progress)
+    c.get("/hello", {"name": "log"})
+    c.post("/sink", "z" * 100)
+    println(reported, seen)
+    c.on_upload_progress(None)
+    c.on_log(None)
+    c.on_error(None)
+
+    ~ upload, streamed answers
+    define function producer(): {
+        if sent >= length(parts): { return None }
+        sent = sent + 1
+        return parts[sent - 1]
+    }
+    println(c.upload("/sink", producer, "text/plain").body)
+    sent = 0
+    println(c.upload("/sink", producer, "text/plain", Http.Method.PUT).status)
+    let st = c.stream("/stream")
+    println(st.status, st.ok, st.reason, st.headers["transfer-encoding"], st.read_all(), st.ended(), st.read() === "")
+    let st2 = c.stream("/big")
+    println(length(st2.read(100)), length(st2.read_bytes(50)), length(st2.read_all()))
+    let st3 = c.stream("/sink", Http.Method.POST, "body", "text/plain")
+    println(st3.read_all())
+    let ev = c.events("/events")
+    let first = ev.next()
+    let second = ev.next()
+    let third = ev.next()
+    println(ev.headers["content-type"], first.event, first.data, first.id === "", second.event, second.data, second.id, second.retry, third.data, ev.last_id(), ev.next())
+    println(Http.ServerEvent("a\nb", "x", "9").text().split("\n"))
+    println(log)
+    s.close()
+}
+
+define function errors_in_hooks(): {
+    let s = Http.Server()
+    s.get("/fail", fail)
+    s.get("/teapot", hello)
+    s.get("/hello", hello)
+    s.post("/sink", sink)
+    s.before_routing(bool_gate)
+    let base = "http://127.0.0.1:" + string(s.start("127.0.0.1", 0))
+    let c = Http.Client(base)
+    println(c.get("/teapot").status, c.get("/hello", {"name": "ok"}).body, c.get("/fail").status)
+    s.on_exception(on_exception)
+    println(c.get("/fail").status, c.get("/fail").body)
+    s.before_routing(bad_gate)
+    println(c.get("/hello", {"name": "x"}).status)
+    s.before_routing(pass_gate)
+    s.on_expect_continue(expect)
+    println(c.post("/sink", "abc", "text/plain", {"Expect": "100-continue"}).status)
+    ~ a refused body: the client sees 413, or the connection closing while it sends
+    try: { println(c.post("/sink", "abcdefgh", "text/plain", {"Expect": "100-continue"}).status === S.PAYLOAD_TOO_LARGE) } catch IOError as _e do: { println(true) }
+    s.on_network_error(access)
+    s.set_family(Http.Family.IPV4)
+    s.set_ipv6_only(false)
+    s.set_trusted_proxies(["127.0.0.1"])
+    s.set_websocket_ping(30)
+    s.close()
+}
+
+define function rest(): {
+    log = []
+    let s = Http.Server()
+    s.get("/ip", remote)
+    s.set_family(Http.Family.IPV4)
+    s.set_trusted_proxies(["127.0.0.1"])
+    s.on_log_uncompressed(access)
+    let base = "http://127.0.0.1:" + string(s.start("127.0.0.1", 0))
+    let c = Http.Client(base)
+    println(c.get("/ip").body, c.get("/ip", None, {"X-Forwarded-For": "203.0.113.9"}).body)
+    println(log)
+    s.close()
+    let t = Http.Server()
+    t.get("/ip", remote)
+    let tp = t.start("::1", 0)
+    println(Http.Client(f"http://[::1]:{tp}").get("/ip").body)
+}
+
+define function main(): {
+    hooks_and_options()
+    errors_in_hooks()
+    rest()
+}

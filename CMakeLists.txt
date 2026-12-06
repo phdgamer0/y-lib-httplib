@@ -28,7 +28,7 @@ target_link_libraries(y-httplib PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Th
 if(WIN32)
     target_link_libraries(y-httplib PRIVATE ws2_32 crypt32)
 endif()
-# compression is used when its library is installed; Http.Features() says what a build has
+# compression is used when its library is installed; Http.features() says what a build has
 find_package(ZLIB)
 if(ZLIB_FOUND)
     target_compile_definitions(y-httplib PRIVATE CPPHTTPLIB_ZLIB_SUPPORT)

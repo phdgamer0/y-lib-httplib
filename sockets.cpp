@@ -1,56 +1,106 @@
-// Socket: BSD sockets (TCP and UDP, IPv4 and IPv6). Calls block the program unless a timeout or non-blocking mode is set.
+// Socket: BSD sockets (TCP and UDP, IPv4, IPv6 and Unix-domain). A call blocks unless a timeout or non-blocking
+// mode is set.
 #include "util.hpp"
+#include <atomic>
+#include <chrono>
 #include <cstring>
+#include <thread>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 using sock_t = SOCKET;
 #define CLOSESOCK closesocket
+#define POLLFN WSAPoll
+using pollfd_t = WSAPOLLFD;
 static std::string lastError() { return "error " + std::to_string(WSAGetLastError()); }
 static bool wouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAETIMEDOUT; }
+static bool inProgress() { return WSAGetLastError() == WSAEWOULDBLOCK; }
+static bool interrupted() { return false; }
+static bool invalid(sock_t s) { return s == INVALID_SOCKET; }
 #else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
+#include <netinet/in.h>
+#include <net/if.h>
 #include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <unistd.h>
 using sock_t = int;
 #define CLOSESOCK ::close
+#define POLLFN ::poll
+using pollfd_t = pollfd;
 static std::string lastError() { return strerror(errno); }
 static bool wouldBlock() { return errno == EAGAIN || errno == EWOULDBLOCK; }
+static bool inProgress() { return errno == EINPROGRESS; }
+static bool interrupted() { return errno == EINTR; }
+static bool invalid(sock_t s) { return s < 0; }
+#endif
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
 #endif
 using namespace ymmlib;
+
+// Windows needs WSAStartup before the first socket and WSACleanup after the last one; elsewhere nothing happens
+static std::atomic<int> liveUsers{0};
+struct Winsock {
+	Winsock() {
+#ifdef _WIN32
+		if (liveUsers++ == 0) {
+			WSADATA wsa;
+			WSAStartup(MAKEWORD(2, 2), &wsa);
+		}
+#endif
+	}
+	~Winsock() {
+#ifdef _WIN32
+		if (--liveUsers == 0)
+			WSACleanup();
+#endif
+	}
+};
 
 struct Sock {
 	sock_t fd;
 	int family, type;
+	double timeout = -1; // seconds; < 0: wait for ever
+	bool blocking = true;
+	std::string unixPath; // the file a Unix socket made by bind(): removed when the socket is closed
+	Winsock ws; // one reference to the system's socket layer for the life of the socket
+	Sock(sock_t f, int fam, int t) : fd(f), family(fam), type(t) {}
 };
+static Class *sockClass = nullptr, *addrClass = nullptr, *dgramClass = nullptr;
+
 [[noreturn]] static void fail(Args &a, const std::string &fn, const std::string &what) {
 	if (wouldBlock())
-		throw TimeoutError(fn + ": " + what + ": nothing arrived in time", a.line, a.col);
+		throw TimeoutError(fn + ": " + what + ": nothing arrived in time (or the call would block)", a.line, a.col);
 	throw IOError(fn + ": " + what + ": " + lastError(), a.line, a.col);
 }
-// host and port -> an address of the socket's family; names are looked up
-static sockaddr_storage resolve(Args &a, const std::string &fn, const Sock *s, const std::string &host, long long port, socklen_t &len) {
-	if (port < 0 || port > 65535)
-		throw ValueError(fn + ": port must be from 0 to 65535, got " + std::to_string(port), a.line, a.col);
-	addrinfo hints{}, *res = nullptr;
-	hints.ai_family = s->family;
-	hints.ai_socktype = s->type;
-	hints.ai_flags = host.empty() ? AI_PASSIVE : 0;
-	int rc = getaddrinfo(host.empty() ? nullptr : host.c_str(), std::to_string(port).c_str(), &hints, &res);
-	if (rc != 0 || !res)
-		throw IOError(fn + ": cannot find the address '" + host + "': " + gai_strerror(rc), a.line, a.col);
-	sockaddr_storage out{};
-	memcpy(&out, res->ai_addr, res->ai_addrlen);
-	len = (socklen_t)res->ai_addrlen;
-	freeaddrinfo(res);
-	return out;
+// wait until the socket can be read (POLLIN) or written (POLLOUT); false on timeout. timeout < 0 waits for ever
+static bool waitFor(sock_t fd, short events, double timeout) {
+	for (;;) {
+		pollfd_t p{};
+		p.fd = fd;
+		p.events = events;
+		int ms = timeout < 0 ? -1 : (int)(timeout * 1000 + 0.5);
+		int r = POLLFN(&p, 1, ms);
+		if (r < 0 && interrupted())
+			continue;
+		return r > 0;
+	}
 }
-static Value addressDict(const sockaddr_storage &ss) {
+// before a call that would wait: with a timeout, wait for it here and raise TimeoutError when it runs out
+static void ready(Args &a, const Sock *s, short events, const std::string &fn, const char *what) {
+	if (s->timeout >= 0 && s->blocking && !waitFor(s->fd, events, s->timeout))
+		throw TimeoutError(fn + ": " + what + ": nothing arrived within " + secondsText(s->timeout) + " s", a.line, a.col);
+}
+
+static std::string hostOf(const sockaddr_storage &ss, int &port) {
 	char host[INET6_ADDRSTRLEN] = "";
-	int port = 0;
+	port = 0;
 	if (ss.ss_family == AF_INET) {
 		auto *in = reinterpret_cast<const sockaddr_in *>(&ss);
 		inet_ntop(AF_INET, &in->sin_addr, host, sizeof host);
@@ -60,79 +110,439 @@ static Value addressDict(const sockaddr_storage &ss) {
 		inet_ntop(AF_INET6, &in->sin6_addr, host, sizeof host);
 		port = ntohs(in->sin6_port);
 	}
-	return dictOf({{"host", Value::String(host)}, {"port", Value::Int(port)}});
+#ifndef _WIN32
+	else if (ss.ss_family == AF_UNIX)
+		return reinterpret_cast<const sockaddr_un *>(&ss)->sun_path;
+#endif
+	return host;
+}
+static std::string hostOfAddr(const sockaddr_storage &ss) {
+	int port;
+	return hostOf(ss, port);
+}
+static Value addressValue(const std::string &host, int port) {
+	Value v = addrClass->make(nullptr);
+	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
+	f["host"] = Value::String(host);
+	f["port"] = Value::Int(port);
+	return v;
+}
+static Value addressValue(const sockaddr_storage &ss) {
+	int port;
+	std::string h = hostOf(ss, port);
+	return addressValue(h, port);
+}
+// host and port -> an address of the socket's family; names are looked up
+static void makeAddr(Args &a, const std::string &fn, const Sock *s, const std::string &host, long long port, sockaddr_storage &out, socklen_t &len) {
+	out = sockaddr_storage{};
+#ifndef _WIN32
+	if (s->family == AF_UNIX) {
+		auto *un = reinterpret_cast<sockaddr_un *>(&out);
+		if (host.empty() || host.size() >= sizeof un->sun_path)
+			throw ValueError(fn + ": a Unix socket address is a path of 1 to " + std::to_string(sizeof un->sun_path - 1) + " characters", a.line, a.col);
+		un->sun_family = AF_UNIX;
+		memcpy(un->sun_path, host.c_str(), host.size() + 1);
+		len = (socklen_t)sizeof(sockaddr_un);
+		return;
+	}
+#endif
+	if (port < 0 || port > 65535)
+		throw ValueError(fn + ": port must be from 0 to 65535, got " + std::to_string(port), a.line, a.col);
+	addrinfo hints{}, *res = nullptr;
+	hints.ai_family = s->family;
+	hints.ai_socktype = s->type;
+	hints.ai_flags = host.empty() ? AI_PASSIVE : 0;
+	int rc = getaddrinfo(host.empty() ? nullptr : host.c_str(), std::to_string(port).c_str(), &hints, &res);
+	if (rc != 0 || !res)
+		throw IOError(fn + ": cannot find the address '" + host + "': " + gai_strerror(rc), a.line, a.col);
+	memcpy(&out, res->ai_addr, res->ai_addrlen);
+	len = (socklen_t)res->ai_addrlen;
+	freeaddrinfo(res);
+}
+// argument i is an Address, or a host (str) with the port at i + 1 (default 0)
+static void targetOf(Args &a, const Sock *s, size_t i, const std::string &fn, sockaddr_storage &out, socklen_t &len, bool portFollows = true) {
+	if (a.v(i).type == ValueType::INSTANCE) {
+		auto &f = static_cast<InstanceObject *>(a.v(i).ref.get())->fields;
+		makeAddr(a, fn, s, f["host"].asString(), f["port"].asInt(), out, len);
+	} else
+		makeAddr(a, fn, s, a.v(i).asString(), portFollows && a.has(i + 1) ? a.i(i + 1) : 0, out, len);
 }
 static long long sizeArg(Args &a, size_t i, const std::string &fn) {
 	if (a.i(i) < 1 || a.i(i) > (1 << 26))
 		throw ValueError(fn + ": size must be from 1 to 67108864, got " + std::to_string(a.i(i)), a.line, a.col);
 	return a.i(i);
 }
+static void setBlocking(Args &a, Sock *s, bool on, const std::string &fn) {
+#ifdef _WIN32
+	u_long mode = on ? 0 : 1;
+	if (ioctlsocket(s->fd, FIONBIO, &mode) != 0)
+#else
+	int flags = fcntl(s->fd, F_GETFL, 0);
+	if (flags < 0 || fcntl(s->fd, F_SETFL, on ? flags & ~O_NONBLOCK : flags | O_NONBLOCK) != 0)
+#endif
+		fail(a, fn, "cannot change the mode");
+}
+static Sock *rawSock(Args &a, const std::string &fn, int family, int type, int protocol) {
+	Winsock guard; // keeps the system layer up across the creation (the Sock takes its own reference)
+	sock_t fd = ::socket(family, type, protocol);
+	if (invalid(fd))
+		throw IOError(fn + ": cannot create the socket: " + lastError(), a.line, a.col);
+#ifdef SO_NOSIGPIPE
+	int one = 1;
+	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
+#endif
+	return new Sock(fd, family, type);
+}
+static Value newSock(Args &a, const std::string &fn, int family, int type, int protocol) { return sockClass->make(rawSock(a, fn, family, type, protocol)); }
+// connect with the socket's timeout; false: error (see lastError). A non-blocking socket returns when it is under way
+static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string &why, bool &timedOut) {
+	timedOut = false;
+	if (s->timeout < 0 || !s->blocking) {
+		if (::connect(s->fd, addr, len) == 0 || (!s->blocking && inProgress()))
+			return true;
+		why = lastError();
+		return false;
+	}
+#ifdef _WIN32
+	u_long mode = 1;
+	ioctlsocket(s->fd, FIONBIO, &mode);
+#else
+	int flags = fcntl(s->fd, F_GETFL, 0);
+	fcntl(s->fd, F_SETFL, flags | O_NONBLOCK);
+#endif
+	bool ok = ::connect(s->fd, addr, len) == 0;
+	if (!ok && inProgress()) {
+		if (!waitFor(s->fd, POLLOUT, s->timeout)) {
+			timedOut = true;
+			why = "timed out";
+		} else {
+			int err = 0;
+			socklen_t el = sizeof err;
+			getsockopt(s->fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &el);
+			ok = err == 0;
+			if (!ok)
+				why = strerror(err);
+		}
+	} else if (!ok)
+		why = lastError();
+#ifdef _WIN32
+	mode = 0;
+	ioctlsocket(s->fd, FIONBIO, &mode);
+#else
+	fcntl(s->fd, F_SETFL, flags);
+#endif
+	return ok;
+}
+
+static int emptyWait(int ms) { // nothing to poll: only wait (poll on Windows refuses an empty list)
+	if (ms > 0)
+		std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+	return 0;
+}
+static std::vector<std::pair<std::string, long long>> optionTable() {
+	std::vector<std::pair<std::string, long long>> o;
+	auto add = [&](const char *n, int level, int opt) { o.push_back({n, ((long long)level << 16) | (long long)opt}); };
+	add("REUSE_ADDR", SOL_SOCKET, SO_REUSEADDR);
+#ifdef SO_REUSEPORT
+	add("REUSE_PORT", SOL_SOCKET, SO_REUSEPORT);
+#endif
+	add("BROADCAST", SOL_SOCKET, SO_BROADCAST);
+	add("KEEP_ALIVE", SOL_SOCKET, SO_KEEPALIVE);
+	add("OOB_INLINE", SOL_SOCKET, SO_OOBINLINE);
+	add("RCV_BUF", SOL_SOCKET, SO_RCVBUF);
+	add("SND_BUF", SOL_SOCKET, SO_SNDBUF);
+	add("ERROR", SOL_SOCKET, SO_ERROR);
+	add("TYPE", SOL_SOCKET, SO_TYPE);
+	add("TCP_NODELAY", IPPROTO_TCP, TCP_NODELAY);
+#ifdef TCP_KEEPIDLE
+	add("TCP_KEEP_IDLE", IPPROTO_TCP, TCP_KEEPIDLE);
+#endif
+#ifdef TCP_KEEPINTVL
+	add("TCP_KEEP_INTERVAL", IPPROTO_TCP, TCP_KEEPINTVL);
+#endif
+#ifdef TCP_KEEPCNT
+	add("TCP_KEEP_COUNT", IPPROTO_TCP, TCP_KEEPCNT);
+#endif
+	add("IP_TTL", IPPROTO_IP, IP_TTL);
+	add("IP_MULTICAST_TTL", IPPROTO_IP, IP_MULTICAST_TTL);
+	add("IP_MULTICAST_LOOP", IPPROTO_IP, IP_MULTICAST_LOOP);
+	add("IPV6_V6ONLY", IPPROTO_IPV6, IPV6_V6ONLY);
+	add("IPV6_MULTICAST_HOPS", IPPROTO_IPV6, IPV6_MULTICAST_HOPS);
+	return o;
+}
+static bool membership(Args &a, Sock *s, bool join, const std::string &fn) {
+	std::string group = a.s(0), iface = a.has(1) ? a.s(1) : "";
+	if (s->family == AF_INET) {
+		ip_mreq req{};
+		if (inet_pton(AF_INET, group.c_str(), &req.imr_multiaddr) != 1)
+			throw ValueError(fn + ": '" + group + "' is not an IPv4 multicast group address", a.line, a.col);
+		if (iface.empty())
+			req.imr_interface.s_addr = htonl(INADDR_ANY);
+		else if (inet_pton(AF_INET, iface.c_str(), &req.imr_interface) != 1)
+			throw ValueError(fn + ": the interface must be a local IPv4 address, got '" + iface + "'", a.line, a.col);
+		return setsockopt(s->fd, IPPROTO_IP, join ? IP_ADD_MEMBERSHIP : IP_DROP_MEMBERSHIP, reinterpret_cast<const char *>(&req), sizeof req) == 0;
+	}
+	if (s->family == AF_INET6) {
+		ipv6_mreq req{};
+		if (inet_pton(AF_INET6, group.c_str(), &req.ipv6mr_multiaddr) != 1)
+			throw ValueError(fn + ": '" + group + "' is not an IPv6 multicast group address", a.line, a.col);
+		req.ipv6mr_interface = 0;
+#ifndef _WIN32
+		if (!iface.empty() && !(req.ipv6mr_interface = if_nametoindex(iface.c_str())))
+			throw ValueError(fn + ": no network interface called '" + iface + "'", a.line, a.col);
+#endif
+		return setsockopt(s->fd, IPPROTO_IPV6, join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, reinterpret_cast<const char *>(&req), sizeof req) == 0;
+	}
+	throw ValueError(fn + ": multicast needs an IPv4 or IPv6 socket", a.line, a.col);
+}
 
 extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std::string> &symbols) {
-#ifdef _WIN32
-	static WSADATA wsa;
-	WSAStartup(MAKEWORD(2, 2), &wsa);
+	Module m(env, symbols, "Socket", "TCP, UDP and Unix-domain sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.");
+	std::vector<std::pair<std::string, long long>> families{{"INET", AF_INET}, {"INET6", AF_INET6}, {"UNSPEC", AF_UNSPEC}};
+#ifndef _WIN32
+	families.push_back({"UNIX", AF_UNIX});
 #endif
-	Module m(env, symbols, "Socket", "TCP and UDP sockets. Data is a str (taken as its bytes) or a list of ints from 0 to 255.");
-	for (const auto &kv : std::vector<std::pair<const char *, long long>>{
-			  {"AF_INET", AF_INET}, {"AF_INET6", AF_INET6}, {"SOCK_STREAM", SOCK_STREAM}, {"SOCK_DGRAM", SOCK_DGRAM}, {"SOCK_RAW", SOCK_RAW},
-			  {"IPPROTO_TCP", IPPROTO_TCP}, {"IPPROTO_UDP", IPPROTO_UDP}, {"SOL_SOCKET", SOL_SOCKET}, {"SO_REUSEADDR", SO_REUSEADDR},
-			  {"SO_BROADCAST", SO_BROADCAST}, {"SO_KEEPALIVE", SO_KEEPALIVE}, {"SO_RCVBUF", SO_RCVBUF}, {"SO_SNDBUF", SO_SNDBUF}, {"TCP_NODELAY", TCP_NODELAY}})
-		m.value(kv.first, Value::Int(kv.second), "int", "The system constant of the same name.");
+	m.enumeration("Family", "Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; not on Windows), UNSPEC (either; only for resolve).", families);
+	m.enumeration("Type", "Socket types: STREAM (TCP), DGRAM (UDP), RAW.", {{"STREAM", SOCK_STREAM}, {"DGRAM", SOCK_DGRAM}, {"RAW", SOCK_RAW}});
+	m.enumeration("Protocol", "Protocols for Socket(...): DEFAULT (the usual one for the type), TCP, UDP, ICMP, ICMPV6.", {{"DEFAULT", 0}, {"TCP", IPPROTO_TCP}, {"UDP", IPPROTO_UDP}, {"ICMP", IPPROTO_ICMP}, {"ICMPV6", IPPROTO_ICMPV6}});
+	m.enumeration("Shutdown", "What shutdown() ends: READ, WRITE or BOTH.", {{"READ", 0}, {"WRITE", 1}, {"BOTH", 2}});
+	std::vector<std::pair<std::string, long long>> msg{{"PEEK", MSG_PEEK}, {"OOB", MSG_OOB}};
+#ifdef MSG_WAITALL
+	msg.push_back({"WAIT_ALL", MSG_WAITALL});
+#endif
+#ifdef MSG_DONTWAIT
+	msg.push_back({"DONT_WAIT", MSG_DONTWAIT});
+#endif
+#ifdef MSG_TRUNC
+	msg.push_back({"TRUNC", MSG_TRUNC});
+#endif
+	m.enumeration("MessageFlag", "Flags for send and recv, given one after another: PEEK (look without taking), WAIT_ALL, DONT_WAIT, OOB (out-of-band data), TRUNC.", msg);
+	m.enumeration("Option", "Socket options for set_option and get_option. ERROR (the pending error, then cleared) and TYPE can only be read.", optionTable());
 
-	Class &S = m.cls("Socket", "One socket. It is closed by close(), by `delete`, or when the last reference dies.");
+	Class &A = m.cls("Address", "A network address: the fields host (a name or an IP address; for a Unix socket the path) and port (int).");
+	addrClass = &A;
+	A.ctor({{"host", "str"}, {"port?", "int"}}, "Address(\"127.0.0.1\", 8080). port defaults to 0.", [](Args &a) -> void * {
+		if (a.has(1) && (a.i(1) < 0 || a.i(1) > 65535))
+			throw ValueError("Socket.Address: port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
+		a.self()->fields["host"] = a.v(0);
+		a.self()->fields["port"] = Value::Int(a.has(1) ? a.i(1) : 0);
+		return nullptr;
+	});
+	A.method("to_str", {}, "str", "\"host:port\" (\"[host]:port\" for an IPv6 address).", [](Args &a) {
+		std::string h = a.self()->fields["host"].asString();
+		return Value::String((h.find(':') != std::string::npos ? "[" + h + "]" : h) + ":" + std::to_string(a.self()->fields["port"].asInt()));
+	});
+	Class &D = m.cls("Datagram", "One UDP datagram received: the fields data (str) and address (the sender's Address).");
+	dgramClass = &D;
+	D.method("bytes", {}, "list[int]", "The data as bytes.", [](Args &a) { return bytesValue(a.self()->fields["data"].asString()); });
+
+	m.fn("resolve", {{"host", "str"}, {"port?", "int"}, {"family?", "Family"}, {"type?", "Type"}}, "list[Address]", "Look a host name up: every address it has, as Address objects (family default UNSPEC: IPv4 and IPv6; type default STREAM).", [](Args &a) {
+		Winsock guard;
+		long long port = a.has(1) ? a.i(1) : 0;
+		if (port < 0 || port > 65535)
+			throw ValueError("Socket.resolve: port must be from 0 to 65535, got " + std::to_string(port), a.line, a.col);
+		addrinfo hints{}, *res = nullptr;
+		hints.ai_family = a.has(2) ? (int)a.i(2) : AF_UNSPEC;
+		hints.ai_socktype = a.has(3) ? (int)a.i(3) : SOCK_STREAM;
+		int rc = getaddrinfo(a.s(0).c_str(), std::to_string(port).c_str(), &hints, &res);
+		if (rc != 0)
+			throw IOError("Socket.resolve: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+		std::vector<Value> out;
+		for (addrinfo *p = res; p; p = p->ai_next) {
+			sockaddr_storage ss{};
+			memcpy(&ss, p->ai_addr, p->ai_addrlen);
+			out.push_back(addressValue(ss));
+		}
+		freeaddrinfo(res);
+		return Value::List(out);
+	});
+	m.fn("reverse_lookup", {{"address", "str"}}, "str", "The host name of an IP address (raises IOError when there is none).", [](Args &a) {
+		Winsock guard;
+		sockaddr_storage ss{};
+		socklen_t len;
+		auto *v4 = reinterpret_cast<sockaddr_in *>(&ss);
+		auto *v6 = reinterpret_cast<sockaddr_in6 *>(&ss);
+		if (inet_pton(AF_INET, a.s(0).c_str(), &v4->sin_addr) == 1) {
+			v4->sin_family = AF_INET;
+			len = sizeof(sockaddr_in);
+		} else if (inet_pton(AF_INET6, a.s(0).c_str(), &v6->sin6_addr) == 1) {
+			v6->sin6_family = AF_INET6;
+			len = sizeof(sockaddr_in6);
+		} else
+			throw ValueError("Socket.reverse_lookup: '" + a.s(0) + "' is not an IPv4 or IPv6 address", a.line, a.col);
+		char host[NI_MAXHOST];
+		int rc = getnameinfo(reinterpret_cast<sockaddr *>(&ss), len, host, sizeof host, nullptr, 0, NI_NAMEREQD);
+		if (rc != 0)
+			throw IOError("Socket.reverse_lookup: no name for '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+		return Value::String(host);
+	});
+	m.fn("get_host_name", {}, "str", "The name of this machine.", [](Args &a) {
+		Winsock guard;
+		char name[256] = "";
+		if (gethostname(name, sizeof name - 1) != 0)
+			throw IOError("Socket.get_host_name: " + lastError(), a.line, a.col);
+		return Value::String(name);
+	});
+	m.fn("is_ip_address", {{"text", "str"}}, "bool", "True when the text is an IPv4 or IPv6 address (not a host name).", [](Args &a) {
+		unsigned char buf[sizeof(in6_addr)];
+		return Value::Bool(inet_pton(AF_INET, a.s(0).c_str(), buf) == 1 || inet_pton(AF_INET6, a.s(0).c_str(), buf) == 1);
+	});
+	m.fn("select", {{"readable", "list[Socket]"}, {"writable?", "list[Socket]"}, {"errors?", "list[Socket]"}, {"timeout?", "float"}}, "list[list[Socket]]", "Wait until a socket of the first list can be read (or accepted from, or has hung up), a socket of the second can be written, or a socket of the third has an error. Returns [readable, writable, errors], each the sockets that are ready. Without timeout it waits for ever; with 0 it only looks.", [](Args &a) {
+		std::vector<pollfd_t> fds;
+		std::vector<std::vector<Value>> socks(3);
+		std::vector<Value> all;
+		for (int k = 0; k < 3; k++) {
+			if (!a.has((size_t)k))
+				continue;
+			for (const auto &e : static_cast<ListObject *>(a.v((size_t)k).ref.get())->elements) {
+				auto *s = static_cast<Sock *>(sockClass->handleOf(e, a.line, a.col));
+				pollfd_t p{};
+				p.fd = s->fd;
+				p.events = k == 0 ? POLLIN : k == 1 ? POLLOUT : 0;
+				fds.push_back(p);
+				socks[k].push_back(e);
+			}
+		}
+		int ms = a.has(3) ? (int)(a.f(3) * 1000 + 0.5) : -1;
+		if (a.has(3) && a.f(3) < 0)
+			throw ValueError("Socket.select: timeout must not be negative", a.line, a.col);
+		int r;
+		do
+			r = fds.empty() ? emptyWait(ms) : POLLFN(fds.data(), (unsigned long)fds.size(), ms);
+		while (r < 0 && interrupted());
+		if (r < 0)
+			throw IOError("Socket.select: " + lastError(), a.line, a.col);
+		std::vector<std::vector<Value>> out(3);
+		size_t i = 0;
+		for (int k = 0; k < 3; k++)
+			for (const auto &e : socks[k]) {
+				short rev = fds[i++].revents;
+				bool hit = k == 0 ? (rev & (POLLIN | POLLHUP | POLLERR)) != 0 : k == 1 ? (rev & (POLLOUT | POLLERR)) != 0 : (rev & (POLLERR | POLLNVAL)) != 0;
+				if (hit)
+					out[k].push_back(e);
+			}
+		return Value::List({Value::List(out[0]), Value::List(out[1]), Value::List(out[2])});
+	});
+
+	Class &S = m.cls("Socket", "One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls wait until done; set_timeout makes them raise TimeoutError instead, set_blocking(false) makes them return or raise at once.");
+	sockClass = &S;
 	S.resource([](void *p) {
-		CLOSESOCK(static_cast<Sock *>(p)->fd);
-		delete static_cast<Sock *>(p);
-	});
-	Class *sp = &S;
-	auto open = [sp](Args &a, const std::string &fn, int family, int type, int protocol) {
-		sock_t fd = ::socket(family, type, protocol);
-#ifdef _WIN32
-		if (fd == INVALID_SOCKET)
-#else
-		if (fd < 0)
+		auto *s = static_cast<Sock *>(p);
+		CLOSESOCK(s->fd);
+#ifndef _WIN32
+		if (!s->unixPath.empty())
+			unlink(s->unixPath.c_str());
 #endif
-			throw IOError(fn + ": cannot create the socket: " + lastError(), a.line, a.col);
-		return sp->make(new Sock{fd, family, type});
-	};
-	m.fn("create", {{"family", "int"}, {"type", "int"}, {"protocol?", "int"}}, "Socket", "A new socket: family AF_INET or AF_INET6, type SOCK_STREAM (TCP) or SOCK_DGRAM (UDP), protocol default 0.", [open](Args &a) {
-		return open(a, "Socket.create", (int)a.i(0), (int)a.i(1), a.has(2) ? (int)a.i(2) : 0);
+		delete s;
 	});
-	m.fn("tcp", {{"host", "str"}, {"port", "int"}, {"timeout?", "float"}}, "Socket", "A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout in seconds applies to later send and recv calls.", [sp](Args &a) {
+	S.ctor({{"family", "Family"}, {"type", "Type"}, {"protocol?", "Protocol"}}, "A new socket: family INET or INET6 (or UNIX), type STREAM (TCP) or DGRAM (UDP).", [](Args &a) -> void * {
+		if (a.i(0) == AF_UNSPEC)
+			throw ValueError("Socket.Socket: the family must be INET, INET6 or UNIX", a.line, a.col);
+		return rawSock(a, "Socket.Socket", (int)a.i(0), (int)a.i(1), a.has(2) ? (int)a.i(2) : 0);
+	});
+	S.staticFn("connect_tcp", {{"host", "str"}, {"port", "int"}, {"timeout?", "float"}}, "Socket", "A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout (seconds) limits the connecting and is kept for later calls.", [](Args &a) {
+		Winsock guard;
+		if (a.i(1) < 0 || a.i(1) > 65535)
+			throw ValueError("Socket.Socket.connect_tcp: port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
+		if (a.has(2) && a.f(2) <= 0)
+			throw ValueError("Socket.Socket.connect_tcp: timeout must be greater than 0", a.line, a.col);
 		addrinfo hints{}, *res = nullptr;
 		hints.ai_socktype = SOCK_STREAM;
 		int rc = getaddrinfo(a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res);
 		if (rc != 0)
-			throw IOError("Socket.tcp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+			throw IOError("Socket.Socket.connect_tcp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
 		std::string why = "no address";
+		bool timedOut = false;
 		for (addrinfo *p = res; p; p = p->ai_next) {
 			sock_t fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-			if ((long long)fd < 0)
+			if (invalid(fd))
 				continue;
-			if (::connect(fd, p->ai_addr, (socklen_t)p->ai_addrlen) == 0) {
-				int family = p->ai_family;
+#ifdef SO_NOSIGPIPE
+			int one = 1;
+			setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
+#endif
+			std::unique_ptr<Sock> s(new Sock(fd, p->ai_family, SOCK_STREAM));
+			if (a.has(2))
+				s->timeout = a.f(2);
+			if (connectTo(s.get(), p->ai_addr, (socklen_t)p->ai_addrlen, why, timedOut)) {
 				freeaddrinfo(res);
-				if (a.has(2)) {
-					timeval tv{(time_t)a.f(2), (suseconds_t)((a.f(2) - (double)(time_t)a.f(2)) * 1e6)};
-					setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv), sizeof tv);
-					setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&tv), sizeof tv);
-				}
-				return sp->make(new Sock{fd, family, SOCK_STREAM});
+				return sockClass->make(s.release());
 			}
-			why = lastError();
 			CLOSESOCK(fd);
+			s->fd = (sock_t)-1;
 		}
 		freeaddrinfo(res);
-		throw IOError("Socket.tcp: cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": " + why, a.line, a.col);
+		if (timedOut)
+			throw TimeoutError("Socket.Socket.connect_tcp: cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": no answer within " + std::to_string(a.f(2)) + " s", a.line, a.col);
+		throw IOError("Socket.Socket.connect_tcp: cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": " + why, a.line, a.col);
 	});
+	S.staticFn("listen_tcp", {{"host", "str"}, {"port", "int"}, {"backlog?", "int"}}, "Socket", "A TCP socket that listens on host and port (host \"\" is every interface, port 0 picks a free one: see local_address). Address reuse is on.", [](Args &a) {
+		Winsock guard;
+		if (a.i(1) < 0 || a.i(1) > 65535)
+			throw ValueError("Socket.Socket.listen_tcp: port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
+		addrinfo hints{}, *res = nullptr;
+		hints.ai_socktype = SOCK_STREAM;
+		hints.ai_flags = a.s(0).empty() ? AI_PASSIVE : 0;
+		int rc = getaddrinfo(a.s(0).empty() ? nullptr : a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res);
+		if (rc != 0 || !res)
+			throw IOError("Socket.Socket.listen_tcp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+		sockaddr_storage ss{};
+		memcpy(&ss, res->ai_addr, res->ai_addrlen);
+		socklen_t len = (socklen_t)res->ai_addrlen;
+		int family = res->ai_family;
+		freeaddrinfo(res);
+		Value v = newSock(a, "Socket.Socket.listen_tcp", family, SOCK_STREAM, 0);
+		Sock *s = static_cast<Sock *>(sockClass->handleOf(v, a.line, a.col));
+		int one = 1;
+#ifndef _WIN32
+		setsockopt(s->fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof one);
+#endif
+		if (::bind(s->fd, reinterpret_cast<sockaddr *>(&ss), len) != 0)
+			fail(a, "Socket.Socket.listen_tcp", "cannot bind " + a.s(0) + ":" + std::to_string(a.i(1)));
+		if (::listen(s->fd, a.has(2) ? (int)a.i(2) : 16) != 0)
+			fail(a, "Socket.Socket.listen_tcp", "cannot listen");
+		return v;
+	});
+	S.staticFn("bind_udp", {{"host", "str"}, {"port", "int"}}, "Socket", "A UDP socket bound to host and port (host \"\" is every interface, port 0 picks a free one).", [](Args &a) {
+		Winsock guard;
+		if (a.i(1) < 0 || a.i(1) > 65535)
+			throw ValueError("Socket.Socket.bind_udp: port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
+		addrinfo hints{}, *res = nullptr;
+		hints.ai_socktype = SOCK_DGRAM;
+		hints.ai_flags = a.s(0).empty() ? AI_PASSIVE : 0;
+		int rc = getaddrinfo(a.s(0).empty() ? nullptr : a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res);
+		if (rc != 0 || !res)
+			throw IOError("Socket.Socket.bind_udp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+		sockaddr_storage ss{};
+		memcpy(&ss, res->ai_addr, res->ai_addrlen);
+		socklen_t len = (socklen_t)res->ai_addrlen;
+		int family = res->ai_family;
+		freeaddrinfo(res);
+		Value v = newSock(a, "Socket.Socket.bind_udp", family, SOCK_DGRAM, 0);
+		Sock *s = static_cast<Sock *>(sockClass->handleOf(v, a.line, a.col));
+		if (::bind(s->fd, reinterpret_cast<sockaddr *>(&ss), len) != 0)
+			fail(a, "Socket.Socket.bind_udp", "cannot bind " + a.s(0) + ":" + std::to_string(a.i(1)));
+		return v;
+	});
+#ifndef _WIN32
+	S.staticFn("pair", {{"type?", "Type"}}, "list[Socket]", "Two Unix-domain sockets connected to each other (type STREAM by default). Not on Windows.", [](Args &a) {
+		int fds[2];
+		int type = a.has(0) ? (int)a.i(0) : SOCK_STREAM;
+		if (::socketpair(AF_UNIX, type, 0, fds) != 0)
+			throw IOError("Socket.Socket.pair: " + lastError(), a.line, a.col);
+		return Value::List({sockClass->make(new Sock(fds[0], AF_UNIX, type)), sockClass->make(new Sock(fds[1], AF_UNIX, type))});
+	});
+#endif
 
-	S.method("bind", {{"host", "str"}, {"port", "int"}}, "None", "Give the socket a local address. host \"\" means every interface; port 0 lets the system pick one (see localAddress).", [](Args &a) {
+	S.method("bind", {{"host", "Address | str"}, {"port?", "int"}}, "None", "Give the socket a local address: an Address, or a host and a port. Host \"\" means every interface; port 0 lets the system pick one (see local_address). For a Unix socket host is the path.", [](Args &a) {
 		auto *s = a.handle<Sock>();
+		sockaddr_storage addr;
 		socklen_t len = 0;
-		sockaddr_storage addr = resolve(a, "Socket.Socket.bind", s, a.s(0), a.i(1), len);
+		targetOf(a, s, 0, "Socket.Socket.bind", addr, len);
 		if (::bind(s->fd, reinterpret_cast<sockaddr *>(&addr), len) != 0)
-			fail(a, "Socket.Socket.bind", "cannot bind " + a.s(0) + ":" + std::to_string(a.i(1)));
+			fail(a, "Socket.Socket.bind", "cannot bind");
+		if (s->family != AF_INET && s->family != AF_INET6)
+			s->unixPath = hostOfAddr(addr);
 		return Value::None();
 	});
 	S.method("listen", {{"backlog?", "int"}}, "None", "Wait for TCP connections (backlog default 16).", [](Args &a) {
@@ -140,124 +550,211 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 			fail(a, "Socket.Socket.listen", "cannot listen");
 		return Value::None();
 	});
-	S.method("accept", {}, "Socket", "The next incoming TCP connection, as a new socket. Blocks until one arrives.", [sp](Args &a) {
+	S.method("accept", {}, "Socket", "The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives, or raises TimeoutError.", [](Args &a) {
 		auto *s = a.handle<Sock>();
+		ready(a, s, POLLIN, "Socket.Socket.accept", "cannot accept");
 		sock_t fd = ::accept(s->fd, nullptr, nullptr);
-		if ((long long)fd < 0)
+		if (invalid(fd))
 			fail(a, "Socket.Socket.accept", "cannot accept");
-		return sp->make(new Sock{fd, s->family, s->type});
+#ifdef SO_NOSIGPIPE
+		int one = 1;
+		setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
+#endif
+		return sockClass->make(new Sock(fd, s->family, s->type));
 	});
-	S.method("connect", {{"host", "str"}, {"port", "int"}}, "None", "Connect to a remote address.", [](Args &a) {
+	S.method("connect", {{"host", "Address | str"}, {"port?", "int"}}, "None", "Connect to a remote address: an Address, or a host (a name is looked up) and a port. With a timeout set it gives up after that long (TimeoutError); a non-blocking socket returns while the connection is under way (wait_writable, then get_option(Option.ERROR)).", [](Args &a) {
 		auto *s = a.handle<Sock>();
+		sockaddr_storage addr;
 		socklen_t len = 0;
-		sockaddr_storage addr = resolve(a, "Socket.Socket.connect", s, a.s(0), a.i(1), len);
-		if (::connect(s->fd, reinterpret_cast<sockaddr *>(&addr), len) != 0)
-			fail(a, "Socket.Socket.connect", "cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)));
+		targetOf(a, s, 0, "Socket.Socket.connect", addr, len);
+		std::string why;
+		bool timedOut;
+		if (!connectTo(s, reinterpret_cast<sockaddr *>(&addr), len, why, timedOut)) {
+			if (timedOut)
+				throw TimeoutError("Socket.Socket.connect: no answer within " + secondsText(s->timeout) + " s", a.line, a.col);
+			throw IOError("Socket.Socket.connect: cannot connect: " + why, a.line, a.col);
+		}
 		return Value::None();
 	});
-	S.method("send", {{"data", "str | list[int]"}}, "int", "Send data; returns how many bytes were taken (may be fewer than given).", [](Args &a) {
+	S.method("send", {{"data", "str | list[int]"}, {"*flags", "MessageFlag"}}, "int", "Send data; returns how many bytes were taken (may be fewer than given).", [](Args &a) {
 		std::string d = dataOf(a.v(0), "Socket.Socket.send", a.line, a.col);
-		auto n = ::send(a.handle<Sock>()->fd, d.data(), d.size(), 0);
+		auto *s = a.handle<Sock>();
+		ready(a, s, POLLOUT, "Socket.Socket.send", "cannot send");
+		auto n = ::send(s->fd, d.data(), d.size(), (int)a.flags(1) | MSG_NOSIGNAL);
 		if (n < 0)
 			fail(a, "Socket.Socket.send", "cannot send");
 		return Value::Int((long long)n);
 	});
-	S.method("sendAll", {{"data", "str | list[int]"}}, "None", "Send all of the data, in as many pieces as it takes.", [](Args &a) {
-		std::string d = dataOf(a.v(0), "Socket.Socket.sendAll", a.line, a.col);
+	S.method("send_all", {{"data", "str | list[int]"}, {"*flags", "MessageFlag"}}, "None", "Send all of the data, in as many pieces as it takes.", [](Args &a) {
+		std::string d = dataOf(a.v(0), "Socket.Socket.send_all", a.line, a.col);
 		auto *s = a.handle<Sock>();
+		int flags = (int)a.flags(1) | MSG_NOSIGNAL;
 		for (size_t off = 0; off < d.size();) {
-			auto n = ::send(s->fd, d.data() + off, d.size() - off, 0);
+			ready(a, s, POLLOUT, "Socket.Socket.send_all", "cannot send");
+			auto n = ::send(s->fd, d.data() + off, d.size() - off, flags);
 			if (n <= 0)
-				fail(a, "Socket.Socket.sendAll", "cannot send");
+				fail(a, "Socket.Socket.send_all", "cannot send");
 			off += (size_t)n;
 		}
 		return Value::None();
 	});
 	auto recv = [](Args &a, const std::string &fn) {
+		auto *s = a.handle<Sock>();
 		std::string buf((size_t)sizeArg(a, 0, fn), '\0');
-		auto n = ::recv(a.handle<Sock>()->fd, &buf[0], buf.size(), 0);
+		ready(a, s, POLLIN, fn, "cannot receive");
+		auto n = ::recv(s->fd, &buf[0], buf.size(), (int)a.flags(1));
 		if (n < 0)
 			fail(a, fn, "cannot receive");
 		buf.resize((size_t)n);
 		return buf;
 	};
-	S.method("recv", {{"size", "int"}}, "str", "Up to size bytes as a str. \"\" means the other side closed the connection.", [recv](Args &a) { return Value::String(recv(a, "Socket.Socket.recv")); });
-	S.method("recvBytes", {{"size", "int"}}, "list[int]", "Up to size bytes as a list of ints. An empty list means the other side closed the connection.", [recv](Args &a) { return bytesValue(recv(a, "Socket.Socket.recvBytes")); });
-	S.method("sendTo", {{"data", "str | list[int]"}, {"host", "str"}, {"port", "int"}}, "int", "Send one UDP datagram to an address.", [](Args &a) {
+	S.method("recv", {{"size", "int"}, {"*flags", "MessageFlag"}}, "str", "Up to size bytes as a str. \"\" means the other side closed the connection.", [recv](Args &a) { return Value::String(recv(a, "Socket.Socket.recv")); });
+	S.method("recv_bytes", {{"size", "int"}, {"*flags", "MessageFlag"}}, "list[int]", "Up to size bytes as a list of ints. An empty list means the other side closed the connection.", [recv](Args &a) { return bytesValue(recv(a, "Socket.Socket.recv_bytes")); });
+	auto exact = [](Args &a, const std::string &fn) {
 		auto *s = a.handle<Sock>();
-		std::string d = dataOf(a.v(0), "Socket.Socket.sendTo", a.line, a.col);
+		size_t want = (size_t)sizeArg(a, 0, fn);
+		std::string buf(want, '\0');
+		for (size_t off = 0; off < want;) {
+			ready(a, s, POLLIN, fn, "cannot receive");
+			auto n = ::recv(s->fd, &buf[off], want - off, 0);
+			if (n < 0)
+				fail(a, fn, "cannot receive");
+			if (n == 0)
+				throw IOError(fn + ": the other side closed the connection after " + std::to_string(off) + " of " + std::to_string(want) + " bytes", a.line, a.col);
+			off += (size_t)n;
+		}
+		return buf;
+	};
+	S.method("recv_exact", {{"size", "int"}}, "str", "Exactly size bytes as a str, waiting for all of them. Raises IOError when the other side closes first.", [exact](Args &a) { return Value::String(exact(a, "Socket.Socket.recv_exact")); });
+	S.method("recv_exact_bytes", {{"size", "int"}}, "list[int]", "Exactly size bytes as a list of ints.", [exact](Args &a) { return bytesValue(exact(a, "Socket.Socket.recv_exact_bytes")); });
+	S.method("send_to", {{"data", "str | list[int]"}, {"address", "Address"}, {"*flags", "MessageFlag"}}, "int", "Send one UDP datagram to an Address.", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		std::string d = dataOf(a.v(0), "Socket.Socket.send_to", a.line, a.col);
+		sockaddr_storage addr;
 		socklen_t len = 0;
-		sockaddr_storage addr = resolve(a, "Socket.Socket.sendTo", s, a.s(1), a.i(2), len);
-		auto n = ::sendto(s->fd, d.data(), d.size(), 0, reinterpret_cast<sockaddr *>(&addr), len);
+		targetOf(a, s, 1, "Socket.Socket.send_to", addr, len, false);
+		ready(a, s, POLLOUT, "Socket.Socket.send_to", "cannot send");
+		auto n = ::sendto(s->fd, d.data(), d.size(), (int)a.flags(2) | MSG_NOSIGNAL, reinterpret_cast<sockaddr *>(&addr), len);
 		if (n < 0)
-			fail(a, "Socket.Socket.sendTo", "cannot send");
+			fail(a, "Socket.Socket.send_to", "cannot send");
 		return Value::Int((long long)n);
 	});
-	S.method("recvFrom", {{"size", "int"}}, "dict", "One UDP datagram: {\"data\": str, \"host\": str, \"port\": int}.", [](Args &a) {
-		std::string buf((size_t)sizeArg(a, 0, "Socket.Socket.recvFrom"), '\0');
+	S.method("recv_from", {{"size", "int"}, {"*flags", "MessageFlag"}}, "Datagram", "One UDP datagram, as a Datagram with the fields data and address.", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		std::string buf((size_t)sizeArg(a, 0, "Socket.Socket.recv_from"), '\0');
 		sockaddr_storage from{};
 		socklen_t len = sizeof from;
-		auto n = ::recvfrom(a.handle<Sock>()->fd, &buf[0], buf.size(), 0, reinterpret_cast<sockaddr *>(&from), &len);
+		ready(a, s, POLLIN, "Socket.Socket.recv_from", "cannot receive");
+		auto n = ::recvfrom(s->fd, &buf[0], buf.size(), (int)a.flags(1), reinterpret_cast<sockaddr *>(&from), &len);
 		if (n < 0)
-			fail(a, "Socket.Socket.recvFrom", "cannot receive");
+			fail(a, "Socket.Socket.recv_from", "cannot receive");
 		buf.resize((size_t)n);
-		Value addr = addressDict(from);
-		auto &items = static_cast<DictObject *>(addr.ref.get())->items;
-		items[Value::String("data")] = Value::String(buf);
-		return addr;
+		Value v = dgramClass->make(nullptr);
+		auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
+		f["data"] = Value::String(buf);
+		f["address"] = addressValue(from);
+		return v;
 	});
-	S.method("setblocking", {{"blocking", "bool"}}, "None", "false: a call that would wait raises TimeoutError at once.", [](Args &a) {
+	S.method("set_blocking", {{"blocking", "bool"}}, "None", "false: a call that would wait raises TimeoutError at once; true is the default.", [](Args &a) {
 		auto *s = a.handle<Sock>();
-#ifdef _WIN32
-		u_long mode = a.b(0) ? 0 : 1;
-		if (ioctlsocket(s->fd, FIONBIO, &mode) != 0)
-#else
-		int flags = fcntl(s->fd, F_GETFL, 0);
-		if (flags < 0 || fcntl(s->fd, F_SETFL, a.b(0) ? flags & ~O_NONBLOCK : flags | O_NONBLOCK) != 0)
-#endif
-			fail(a, "Socket.Socket.setblocking", "cannot change the mode");
+		setBlocking(a, s, a.b(0), "Socket.Socket.set_blocking");
+		s->blocking = a.b(0);
 		return Value::None();
 	});
-	S.method("setTimeout", {{"seconds", "float"}}, "None", "recv, accept and send raise TimeoutError after this many seconds (0: wait for ever).", [](Args &a) {
-		if (a.f(0) < 0)
-			throw ValueError("Socket.Socket.setTimeout: seconds must not be negative", a.line, a.col);
+	S.method("set_timeout", {{"seconds", "float | None"}}, "None", "recv, accept, send and connect raise TimeoutError after this many seconds; None waits for ever (the default).", [](Args &a) {
 		auto *s = a.handle<Sock>();
+		if (a.v(0).type == ValueType::NONE)
+			s->timeout = -1;
+		else {
+			if (a.f(0) < 0)
+				throw ValueError("Socket.Socket.set_timeout: seconds must not be negative", a.line, a.col);
+			s->timeout = a.f(0);
+		}
+		return Value::None();
+	});
+	S.method("timeout", {}, "float | None", "The timeout set with set_timeout, or None.", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		return s->timeout < 0 ? Value::None() : Value::Float(s->timeout);
+	});
+	S.method("wait_readable", {{"timeout?", "float"}}, "bool", "Wait until the socket can be read (data arrived, a connection waits to be accepted, or the other side closed). False when timeout seconds pass first; without timeout it waits for ever.", [](Args &a) {
+		return Value::Bool(waitFor(a.handle<Sock>()->fd, POLLIN, a.has(0) ? a.f(0) : -1));
+	});
+	S.method("wait_writable", {{"timeout?", "float"}}, "bool", "Wait until the socket can be written (or a non-blocking connect is done). False when timeout seconds pass first.", [](Args &a) {
+		return Value::Bool(waitFor(a.handle<Sock>()->fd, POLLOUT, a.has(0) ? a.f(0) : -1));
+	});
+	S.method("set_option", {{"option", "Option"}, {"value", "int | bool"}}, "None", "Set an integer socket option, for example set_option(Option.REUSE_ADDR, true).", [](Args &a) {
+		int v = a.v(1).type == ValueType::BOOL ? (a.b(1) ? 1 : 0) : (int)a.i(1);
+		long long o = a.i(0);
+		if (setsockopt(a.handle<Sock>()->fd, (int)(o >> 16), (int)(o & 0xffff), reinterpret_cast<const char *>(&v), sizeof v) != 0)
+			fail(a, "Socket.Socket.set_option", "cannot set the option");
+		return Value::None();
+	});
+	S.method("get_option", {{"option", "Option"}}, "int", "The value of an integer socket option.", [](Args &a) {
+		int v = 0;
+		socklen_t len = sizeof v;
+		long long o = a.i(0);
+		if (getsockopt(a.handle<Sock>()->fd, (int)(o >> 16), (int)(o & 0xffff), reinterpret_cast<char *>(&v), &len) != 0)
+			fail(a, "Socket.Socket.get_option", "cannot read the option");
+		return Value::Int(v);
+	});
+	S.method("set_linger", {{"on", "bool"}, {"seconds?", "int"}}, "None", "With on, close() waits up to seconds (default 0: resets the connection at once) for unsent data.", [](Args &a) {
+		linger l;
+		l.l_onoff = a.b(0) ? 1 : 0;
+		l.l_linger = a.has(1) ? (decltype(l.l_linger))a.i(1) : 0;
+		if (a.has(1) && a.i(1) < 0)
+			throw ValueError("Socket.Socket.set_linger: seconds must not be negative", a.line, a.col);
+		if (setsockopt(a.handle<Sock>()->fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char *>(&l), sizeof l) != 0)
+			fail(a, "Socket.Socket.set_linger", "cannot set linger");
+		return Value::None();
+	});
+	S.method("shutdown", {{"how?", "Shutdown"}}, "None", "Tell the other side that no more data will be sent (default Shutdown.WRITE); data can still be received.", [](Args &a) {
+		long long how = a.has(0) ? a.i(0) : 1;
 #ifdef _WIN32
-		DWORD tv = (DWORD)(a.f(0) * 1000);
+		int h = how == 0 ? SD_RECEIVE : how == 1 ? SD_SEND : SD_BOTH;
 #else
-		timeval tv{(time_t)a.f(0), (suseconds_t)((a.f(0) - (double)(time_t)a.f(0)) * 1e6)};
+		int h = how == 0 ? SHUT_RD : how == 1 ? SHUT_WR : SHUT_RDWR;
 #endif
-		if (setsockopt(s->fd, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&tv), sizeof tv) != 0 || setsockopt(s->fd, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&tv), sizeof tv) != 0)
-			fail(a, "Socket.Socket.setTimeout", "cannot set the timeout");
+		if (::shutdown(a.handle<Sock>()->fd, h) != 0)
+			fail(a, "Socket.Socket.shutdown", "cannot shut down");
 		return Value::None();
 	});
-	S.method("setsockopt", {{"level", "int"}, {"option", "int"}, {"value", "int"}}, "None", "Set an integer socket option, for example (SOL_SOCKET, SO_REUSEADDR, 1).", [](Args &a) {
-		int v = (int)a.i(2);
-		if (setsockopt(a.handle<Sock>()->fd, (int)a.i(0), (int)a.i(1), reinterpret_cast<const char *>(&v), sizeof v) != 0)
-			fail(a, "Socket.Socket.setsockopt", "cannot set the option");
-		return Value::None();
-	});
-	S.method("shutdown", {}, "None", "Tell the other side that no more data will be sent; data can still be received.", [](Args &a) {
-#ifdef _WIN32
-		::shutdown(a.handle<Sock>()->fd, SD_SEND);
-#else
-		::shutdown(a.handle<Sock>()->fd, SHUT_WR);
-#endif
-		return Value::None();
-	});
-	S.method("localAddress", {}, "dict", "This end's {\"host\", \"port\"}.", [](Args &a) {
+	S.method("local_address", {}, "Address", "This end's Address.", [](Args &a) {
 		sockaddr_storage ss{};
 		socklen_t len = sizeof ss;
 		if (getsockname(a.handle<Sock>()->fd, reinterpret_cast<sockaddr *>(&ss), &len) != 0)
-			fail(a, "Socket.Socket.localAddress", "no address");
-		return addressDict(ss);
+			fail(a, "Socket.Socket.local_address", "no address");
+		return addressValue(ss);
 	});
-	S.method("peerAddress", {}, "dict", "The other end's {\"host\", \"port\"}.", [](Args &a) {
+	S.method("peer_address", {}, "Address", "The other end's Address.", [](Args &a) {
 		sockaddr_storage ss{};
 		socklen_t len = sizeof ss;
 		if (getpeername(a.handle<Sock>()->fd, reinterpret_cast<sockaddr *>(&ss), &len) != 0)
-			fail(a, "Socket.Socket.peerAddress", "the socket is not connected");
-		return addressDict(ss);
+			fail(a, "Socket.Socket.peer_address", "the socket is not connected");
+		return addressValue(ss);
+	});
+	S.method("family", {}, "Family", "The socket's address family.", [](Args &a) { return Value::Int(a.handle<Sock>()->family); });
+	S.method("type", {}, "Type", "The socket's type.", [](Args &a) { return Value::Int(a.handle<Sock>()->type); });
+	S.method("fileno", {}, "int", "The operating system's number of the socket.", [](Args &a) { return Value::Int((long long)a.handle<Sock>()->fd); });
+	S.method("available", {}, "int", "How many bytes can be read without waiting.", [](Args &a) {
+#ifdef _WIN32
+		u_long n = 0;
+		if (ioctlsocket(a.handle<Sock>()->fd, FIONREAD, &n) != 0)
+#else
+		int n = 0;
+		if (ioctl(a.handle<Sock>()->fd, FIONREAD, &n) != 0)
+#endif
+			fail(a, "Socket.Socket.available", "cannot ask");
+		return Value::Int((long long)n);
+	});
+	S.method("join_multicast", {{"group", "str"}, {"interface?", "str"}}, "None", "Receive the datagrams sent to a multicast group (an IP address). interface is a local IPv4 address, or for IPv6 an interface name.", [](Args &a) {
+		if (!membership(a, a.handle<Sock>(), true, "Socket.Socket.join_multicast"))
+			fail(a, "Socket.Socket.join_multicast", "cannot join the group");
+		return Value::None();
+	});
+	S.method("leave_multicast", {{"group", "str"}, {"interface?", "str"}}, "None", "Stop receiving a multicast group.", [](Args &a) {
+		if (!membership(a, a.handle<Sock>(), false, "Socket.Socket.leave_multicast"))
+			fail(a, "Socket.Socket.leave_multicast", "cannot leave the group");
+		return Value::None();
 	});
 	m.finish();
 }

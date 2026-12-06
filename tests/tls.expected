@@ -1,0 +1,46 @@
+true
+hello tls
+refused without the authority: true
+hello unchecked
+hello v12-13
+hello v13
+no common TLS version
+hello v12
+hello renewed
+Http.Server.update_certificates: the certificate, key or authority was not accepted
+Http.Server: the key does not belong to the certificate
+Http.Server: cert_pem is not a certificate in PEM form
+Http.Server: key_pem is not a private key in PEM form (an encrypted key needs key_password)
+Http.Server: give cert_pem and key_pem together (client_ca_pem and key_password only with them), or nothing
+Http.Server: client_ca_pem holds no certificate in PEM form
+Http.Server: key_pem is not a private key in PEM form (an encrypted key needs key_password)
+Http.Server: key_pem is not a private key in PEM form (an encrypted key needs key_password)
+hello locked
+refused without a client certificate
+alice via localhost true true
+refused with a certificate of another authority
+Http.Client.set_certificate: the client certificate and key are not usable (a PEM certificate, and its private key; give the password of an encrypted key)
+no certificate
+welcome
+SECURE
+wss refused without the authority
+true welcome
+false true
+Http.WebSocketClient.read: not connected (call connect())
+Http.WebSocketClient.send: the connection is closed
+Http.WebSocketClient.connect: already connected
+true v1 true 1
+1 true /chat
+HI
+true [1, 2, 3, 255]
+to everyone
+None false
+["open /chat", "text hi", "binary", "text bye", "close None"] 0
+Http.WebSocketClient.send: the connection is closed
+Http.WebSocketClient: the url must start with ws:// or wss://, got 'http://x'
+true
+Http.WebSocketClient.set_read_timeout: the seconds must be greater than 0
+Http.WebSocketClient.set_ping_interval: seconds must not be negative
+Http.WebSocketClient.set_ca_pem: the text holds no certificate in PEM form
+Http.WebSocketConnection.disconnect: the close code must be from 1000 to 4999, got 77
+None
