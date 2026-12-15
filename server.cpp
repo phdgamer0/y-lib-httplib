@@ -481,7 +481,7 @@ void registerServer(Module &m) {
 			std::string cp = a.s(0), kp = a.s(1), ca = a.has(2) ? a.s(2) : "", pw = a.has(3) ? a.s(3) : "";
 			BIO *cb = BIO_new_mem_buf(cp.data(), (int)cp.size()), *kb = BIO_new_mem_buf(kp.data(), (int)kp.size());
 			X509 *cert = PEM_read_bio_X509(cb, nullptr, nullptr, nullptr);
-			EVP_PKEY *key = PEM_read_bio_PrivateKey(kb, nullptr, pw.empty() ? [](char *, int, int, void *) { return 0; } : nullptr, pw.empty() ? nullptr : (void *)pw.c_str());
+			EVP_PKEY *key = PEM_read_bio_PrivateKey(kb, nullptr, pw.empty() ? static_cast<pem_password_cb *>([](char *, int, int, void *) { return 0; }) : nullptr, pw.empty() ? nullptr : (void *)pw.c_str());
 			BIO_free(cb);
 			BIO_free(kb);
 			X509_STORE *clients = a.has(2) ? storeFromPem(ca) : nullptr;
