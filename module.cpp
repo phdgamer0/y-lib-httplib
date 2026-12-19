@@ -62,7 +62,7 @@ Value callY(const Value &fn, const std::vector<Value> &args, bool &ok, const cha
 }
 
 Value headersDict(const httplib::Headers &h) {
-	std::unordered_map<Value, Value, ValueHash, ValueEqual> out;
+	ValueMap out;
 	for (const auto &kv : h) {
 		Value key = Value::String(lowerStr(kv.first));
 		auto it = out.find(key);
@@ -145,7 +145,7 @@ static void registerFunctions(Module &m) {
 		if (!q.empty() && q[0] == '?')
 			q.erase(0, 1);
 		httplib::detail::parse_query_text(q, p);
-		std::unordered_map<Value, Value, ValueHash, ValueEqual> out;
+		ValueMap out;
 		for (const auto &kv : p)
 			out.emplace(Value::String(kv.first), Value::String(kv.second));
 		return Value::Dict(out);

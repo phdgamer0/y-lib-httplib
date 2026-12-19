@@ -41,7 +41,7 @@ hello plain
 a%20b%26c%2Fd%3F%C3%A9 true
 /a%20b/%C3%A9 /a b/é
 ["a=x%20y", "n=5", "t=true"]
-{"b" : "x y", "a" : "1"}
+{"a" : "1", "b" : "x y"}
 Not Found OK false text/css application/octet-stream
 true true 0 GET 404 6 3 1000 1 772
 Http.Client: the url must start with http:// or https://, got 'ftp://x'

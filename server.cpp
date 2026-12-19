@@ -58,7 +58,7 @@ PeerInfo peerOf(const httplib::Request &r) {
 	return p;
 }
 static Value firstWins(const httplib::Params &params) {
-	std::unordered_map<Value, Value, ValueHash, ValueEqual> out;
+	ValueMap out;
 	for (const auto &kv : params)
 		out.emplace(Value::String(kv.first), Value::String(kv.second));
 	return Value::Dict(out);
@@ -69,7 +69,7 @@ Value requestValue(const httplib::Request &r, const PeerInfo &peer) {
 	std::vector<std::pair<std::string, Value>> params, form, files;
 	for (const auto &kv : r.path_params)
 		params.push_back({kv.first, Value::String(kv.second)});
-	std::unordered_map<Value, Value, ValueHash, ValueEqual> formMap, fileMap;
+	ValueMap formMap, fileMap;
 	for (const auto &kv : r.form.fields)
 		formMap.emplace(Value::String(kv.first), Value::String(kv.second.content));
 	for (const auto &kv : r.form.files)
