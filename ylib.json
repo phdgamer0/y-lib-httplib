@@ -1,0 +1,18 @@
+{
+  "name": "httplib",
+  "description": "HTTP client and server, WebSockets and sockets.",
+  "version": "0.1.0",
+  "kind": "cpp",
+  "abi": 1,
+  "dependencies": {},
+  "modules": [
+    {
+      "module": "Http",
+      "entry": "liby-http.so"
+    },
+    {
+      "module": "Socket",
+      "entry": "liby-socket.so"
+    }
+  ]
+}
