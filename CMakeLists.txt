@@ -11,11 +11,12 @@ add_library(y-httplib SHARED module.cpp client.cpp server.cpp websocket.cpp)
 # raw sockets are their own library, so `import Socket` finds liby-socket
 add_library(y-socket SHARED sockets.cpp)
 target_include_directories(y-socket PRIVATE ${YLANG_DIR}/include ${YLANG_DIR}/include/ylang ${YLANG_DIR}/src ${YLIB_KIT_DIR})
+target_link_libraries(y-socket PRIVATE OpenSSL::SSL OpenSSL::Crypto Threads::Threads)
 if(APPLE)
     target_link_options(y-socket PRIVATE -undefined dynamic_lookup)
 endif()
 if(WIN32)
-    target_link_libraries(y-socket PRIVATE ws2_32)
+    target_link_libraries(y-socket PRIVATE ws2_32 crypt32)
 endif()
 # symbols come from the ymm process at load time
 if(APPLE)

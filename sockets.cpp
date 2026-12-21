@@ -1,6 +1,11 @@
-// Socket: BSD sockets (TCP and UDP, IPv4, IPv6 and Unix-domain). A call blocks unless a timeout or non-blocking
-// mode is set.
+// Socket: BSD sockets (TCP and UDP, IPv4, IPv6 and Unix-domain) and TLS clients. A call looks blocking: inside a task (when other tasks exist) it
+// parks the task until the socket is ready, so the other tasks keep running (conc.hpp: concWaitFdFor); outside a task it blocks, unless a timeout
+// or non-blocking mode is set. Failures are SocketError (an IOError whose `code` is the errno); a call that runs out of time is TimeoutError.
 #include "util.hpp"
+#include "conc.hpp"
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509v3.h>
 #include <atomic>
 #include <chrono>
 #include <cstring>
@@ -69,18 +74,63 @@ struct Sock {
 	double timeout = -1; // seconds; < 0: wait for ever
 	bool blocking = true;
 	std::string unixPath; // the file a Unix socket made by bind(): removed when the socket is closed
+	std::string rbuf;     // bytes read ahead by read_line, handed out by every read first
+	SSL_CTX *tlsCtx = nullptr;
+	SSL *ssl = nullptr; // a TLS socket (connect_tls): the descriptor is non-blocking, the waiting is done here
 	Winsock ws; // one reference to the system's socket layer for the life of the socket
 	Sock(sock_t f, int fam, int t) : fd(f), family(fam), type(t) {}
+	~Sock() {
+		if (ssl) {
+			SSL_shutdown(ssl); // best effort: one close_notify, no waiting
+			SSL_free(ssl);
+		}
+		if (tlsCtx)
+			SSL_CTX_free(tlsCtx);
+	}
 };
 static Class *sockClass = nullptr, *addrClass = nullptr, *dgramClass = nullptr;
 
+#ifdef _WIN32
+static int lastCode() { return WSAGetLastError(); }
+#else
+static int lastCode() { return errno; }
+#endif
+// a SocketError (an IOError): `code` is the system's error number (errno), 0 when there is none
+[[noreturn]] static void sockFail(const std::string &msg, int code, int line, int col) {
+	SocketError e(msg, line, col);
+	e.code = code;
+	throw e;
+}
 [[noreturn]] static void fail(Args &a, const std::string &fn, const std::string &what) {
+	int code = lastCode();
 	if (wouldBlock())
 		throw TimeoutError(fn + ": " + what + ": nothing arrived in time (or the call would block)", a.line, a.col);
-	throw IOError(fn + ": " + what + ": " + lastError(), a.line, a.col);
+	sockFail(fn + ": " + what + ": " + lastError(), code, a.line, a.col);
 }
-// wait until the socket can be read (POLLIN) or written (POLLOUT); false on timeout. timeout < 0 waits for ever
-static bool waitFor(sock_t fd, short events, double timeout) {
+// the effective timeout of a call that takes `timeout?`: the argument when it was given (restored at the end of the call), else the socket's
+static thread_local double g_callTimeout = -2;
+struct CallTimeout {
+	CallTimeout(Args &a, size_t i, const std::string &fn) {
+		if (a.has(i)) {
+			if (a.f(i) < 0)
+				throw ValueError(fn + ": timeout must not be negative", a.line, a.col);
+			g_callTimeout = a.f(i);
+		}
+	}
+	~CallTimeout() { g_callTimeout = -2; }
+};
+static double effTimeout(const struct Sock *);
+// wait until the socket can be read (POLLIN) or written (POLLOUT); false on timeout. timeout < 0 waits for ever.
+// Inside a task with other tasks alive the task parks and the others run (a cancel or a deadline is raised from here)
+static bool waitFor(sock_t fd, short events, double timeout, int line = 0, int col = 0) {
+#ifndef _WIN32
+	int hr = concWaitFdFor((int)fd, (events & POLLOUT) != 0, timeout, line, col);
+	if (hr >= 0)
+		return hr == 1;
+#else
+	(void)line;
+	(void)col;
+#endif
 	for (;;) {
 		pollfd_t p{};
 		p.fd = fd;
@@ -92,10 +142,57 @@ static bool waitFor(sock_t fd, short events, double timeout) {
 		return r > 0;
 	}
 }
-// before a call that would wait: with a timeout, wait for it here and raise TimeoutError when it runs out
+static double effTimeout(const Sock *s) { return g_callTimeout != -2 ? g_callTimeout : s->timeout; }
+// before a call that would wait: with a timeout, or inside a task that has company, wait for it here (the other tasks run) and raise TimeoutError when the time runs out
 static void ready(Args &a, const Sock *s, short events, const std::string &fn, const char *what) {
-	if (s->timeout >= 0 && s->blocking && !waitFor(s->fd, events, s->timeout))
-		throw TimeoutError(fn + ": " + what + ": nothing arrived within " + secondsText(s->timeout) + " s", a.line, a.col);
+	double t = effTimeout(s);
+	if (s->blocking && (t >= 0 || concCanYield()) && !waitFor(s->fd, events, t, a.line, a.col))
+		throw TimeoutError(fn + ": " + what + ": nothing arrived within " + secondsText(t) + " s", a.line, a.col);
+}
+
+// getaddrinfo without holding up the other tasks: inside a task that has company the lookup runs on a helper thread and the task waits for
+// a byte on a pipe; otherwise (and on Windows) it is the plain call
+struct GaiState {
+	std::string host, serv;
+	bool hasHost = false;
+	addrinfo hints{};
+	addrinfo *res = nullptr;
+	int rc = 0;
+	int fds[2] = {-1, -1};
+	~GaiState() {
+#ifndef _WIN32
+		if (fds[0] >= 0) ::close(fds[0]);
+		if (fds[1] >= 0) ::close(fds[1]);
+#endif
+		if (res) freeaddrinfo(res);
+	}
+};
+static int lookup(const char *host, const char *serv, const addrinfo *hints, addrinfo **res, int line, int col) {
+#ifndef _WIN32
+	if (concCanYield()) {
+		auto st = std::make_shared<GaiState>();
+		st->hasHost = host != nullptr;
+		if (host) st->host = host;
+		st->serv = serv ? serv : "";
+		st->hints = *hints;
+		if (::pipe(st->fds) == 0) {
+			std::thread([st] {
+				st->rc = getaddrinfo(st->hasHost ? st->host.c_str() : nullptr, st->serv.empty() ? nullptr : st->serv.c_str(), &st->hints, &st->res);
+				char b = 1;
+				(void)!::write(st->fds[1], &b, 1);
+			}).detach();
+			waitFor(st->fds[0], POLLIN, -1, line, col); // a cancel is raised from here; the thread finishes on its own and the state dies with it
+			int rc = st->rc;
+			*res = st->res;
+			st->res = nullptr; // the caller frees it
+			return rc;
+		}
+	}
+#else
+	(void)line;
+	(void)col;
+#endif
+	return getaddrinfo(host, serv, hints, res);
 }
 
 static std::string hostOf(const sockaddr_storage &ss, int &port) {
@@ -152,9 +249,9 @@ static void makeAddr(Args &a, const std::string &fn, const Sock *s, const std::s
 	hints.ai_family = s->family;
 	hints.ai_socktype = s->type;
 	hints.ai_flags = host.empty() ? AI_PASSIVE : 0;
-	int rc = getaddrinfo(host.empty() ? nullptr : host.c_str(), std::to_string(port).c_str(), &hints, &res);
+	int rc = lookup(host.empty() ? nullptr : host.c_str(), std::to_string(port).c_str(), &hints, &res, a.line, a.col);
 	if (rc != 0 || !res)
-		throw IOError(fn + ": cannot find the address '" + host + "': " + gai_strerror(rc), a.line, a.col);
+		sockFail(fn + ": cannot find the address '" + host + "': " + gai_strerror(rc), rc, a.line, a.col);
 	memcpy(&out, res->ai_addr, res->ai_addrlen);
 	len = (socklen_t)res->ai_addrlen;
 	freeaddrinfo(res);
@@ -186,7 +283,7 @@ static Sock *rawSock(Args &a, const std::string &fn, int family, int type, int p
 	Winsock guard; // keeps the system layer up across the creation (the Sock takes its own reference)
 	sock_t fd = ::socket(family, type, protocol);
 	if (invalid(fd))
-		throw IOError(fn + ": cannot create the socket: " + lastError(), a.line, a.col);
+		sockFail(fn + ": cannot create the socket: " + lastError(), lastCode(), a.line, a.col);
 #ifdef SO_NOSIGPIPE
 	int one = 1;
 	setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
@@ -195,11 +292,14 @@ static Sock *rawSock(Args &a, const std::string &fn, int family, int type, int p
 }
 static Value newSock(Args &a, const std::string &fn, int family, int type, int protocol) { return sockClass->make(rawSock(a, fn, family, type, protocol)); }
 // connect with the socket's timeout; false: error (see lastError). A non-blocking socket returns when it is under way
-static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string &why, bool &timedOut) {
+static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string &why, bool &timedOut, int &code, int line = 0, int col = 0) {
 	timedOut = false;
-	if (s->timeout < 0 || !s->blocking) {
+	code = 0;
+	const double tmo = effTimeout(s);
+	if ((tmo < 0 && !concCanYield()) || !s->blocking) {
 		if (::connect(s->fd, addr, len) == 0 || (!s->blocking && inProgress()))
 			return true;
+		code = lastCode();
 		why = lastError();
 		return false;
 	}
@@ -212,7 +312,7 @@ static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string 
 #endif
 	bool ok = ::connect(s->fd, addr, len) == 0;
 	if (!ok && inProgress()) {
-		if (!waitFor(s->fd, POLLOUT, s->timeout)) {
+		if (!waitFor(s->fd, POLLOUT, tmo, line, col)) {
 			timedOut = true;
 			why = "timed out";
 		} else {
@@ -220,11 +320,15 @@ static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string 
 			socklen_t el = sizeof err;
 			getsockopt(s->fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &el);
 			ok = err == 0;
-			if (!ok)
+			if (!ok) {
 				why = strerror(err);
+				code = err;
+			}
 		}
-	} else if (!ok)
+	} else if (!ok) {
+		code = lastCode();
 		why = lastError();
+	}
 #ifdef _WIN32
 	mode = 0;
 	ioctlsocket(s->fd, FIONBIO, &mode);
@@ -296,8 +400,200 @@ static bool membership(Args &a, Sock *s, bool join, const std::string &fn) {
 	throw ValueError(fn + ": multicast needs an IPv4 or IPv6 socket", a.line, a.col);
 }
 
+
+// ---- TLS (connect_tls) and the read / write layer every call goes through
+static std::string sslText() {
+	unsigned long e = ERR_peek_last_error();
+	char b[256] = "";
+	if (e)
+		ERR_error_string_n(e, b, sizeof b);
+	ERR_clear_error();
+	return b;
+}
+static void setNonBlockingFd(sock_t fd, bool on) {
+#ifdef _WIN32
+	u_long mode = on ? 1 : 0;
+	ioctlsocket(fd, FIONBIO, &mode);
+#else
+	int flags = fcntl(fd, F_GETFL, 0);
+	fcntl(fd, F_SETFL, on ? flags | O_NONBLOCK : flags & ~O_NONBLOCK);
+#endif
+}
+static void tlsWait(Args &a, Sock *s, short events, const std::string &fn, const char *what) {
+	if (!s->blocking)
+		throw TimeoutError(fn + ": " + what + ": nothing arrived in time (or the call would block)", a.line, a.col);
+	double t = effTimeout(s);
+	if (!waitFor(s->fd, events, t, a.line, a.col))
+		throw TimeoutError(fn + ": " + what + ": nothing arrived within " + secondsText(t) + " s", a.line, a.col);
+}
+[[noreturn]] static void tlsFail(Args &a, const std::string &fn, const std::string &what, int rc, Sock *s) {
+	int e = SSL_get_error(s->ssl, rc);
+	int code = e == SSL_ERROR_SYSCALL ? lastCode() : 0;
+	std::string t = sslText();
+	sockFail(fn + ": " + what + ": " + (e == SSL_ERROR_SYSCALL && t.empty() ? lastError() : t.empty() ? "TLS error " + std::to_string(e) : t), code, a.line, a.col);
+}
+static size_t tlsRead(Args &a, Sock *s, char *buf, size_t n, const std::string &fn) {
+	for (;;) {
+		ERR_clear_error();
+		int r = SSL_read(s->ssl, buf, (int)std::min<size_t>(n, 1 << 30));
+		if (r > 0)
+			return (size_t)r;
+		int e = SSL_get_error(s->ssl, r);
+		if (e == SSL_ERROR_ZERO_RETURN)
+			return 0;
+		if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
+			tlsWait(a, s, e == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN, fn, "cannot receive");
+			continue;
+		}
+		if (e == SSL_ERROR_SYSCALL && r == 0 && ERR_peek_last_error() == 0)
+			return 0; // the peer closed without a close_notify
+		tlsFail(a, fn, "cannot receive", r, s);
+	}
+}
+static void tlsWrite(Args &a, Sock *s, const char *d, size_t n, const std::string &fn) {
+	size_t off = 0;
+	while (off < n) {
+		ERR_clear_error();
+		int r = SSL_write(s->ssl, d + off, (int)std::min<size_t>(n - off, 1 << 30));
+		if (r > 0) {
+			off += (size_t)r;
+			continue;
+		}
+		int e = SSL_get_error(s->ssl, r);
+		if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
+			tlsWait(a, s, e == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, fn, "cannot send");
+			continue;
+		}
+		tlsFail(a, fn, "cannot send", r, s);
+	}
+}
+// one receive from the socket itself (never from the read-ahead buffer); 0: the other side closed
+static size_t ioRecvRaw(Args &a, Sock *s, char *buf, size_t n, int flags, const std::string &fn) {
+	if (s->ssl)
+		return tlsRead(a, s, buf, n, fn);
+	ready(a, s, POLLIN, fn, "cannot receive");
+	auto r = ::recv(s->fd, buf, n, flags);
+	if (r < 0)
+		fail(a, fn, "cannot receive");
+	return (size_t)r;
+}
+// what read_line read ahead comes first
+static size_t ioRecv(Args &a, Sock *s, char *buf, size_t n, int flags, const std::string &fn) {
+	if (!s->rbuf.empty()) {
+		size_t k = std::min(n, s->rbuf.size());
+		memcpy(buf, s->rbuf.data(), k);
+		if (!(flags & MSG_PEEK))
+			s->rbuf.erase(0, k);
+		return k;
+	}
+	return ioRecvRaw(a, s, buf, n, flags, fn);
+}
+// one send: how many bytes the system took (a TLS socket always takes all)
+static size_t ioSend(Args &a, Sock *s, const char *d, size_t n, int flags, const std::string &fn) {
+	if (s->ssl) {
+		tlsWrite(a, s, d, n, fn);
+		return n;
+	}
+	ready(a, s, POLLOUT, fn, "cannot send");
+	auto r = ::send(s->fd, d, n, flags | MSG_NOSIGNAL);
+	if (r < 0)
+		fail(a, fn, "cannot send");
+	return (size_t)r;
+}
+static bool isIpText(const std::string &h) {
+	unsigned char buf[sizeof(in6_addr)];
+	return inet_pton(AF_INET, h.c_str(), buf) == 1 || inet_pton(AF_INET6, h.c_str(), buf) == 1;
+}
+// the TLS handshake on a connected socket: the descriptor turns non-blocking, every wait goes through waitFor
+static void tlsHandshake(Args &a, Sock *s, const std::string &host, bool verify, const std::string &caFile, const std::string &fn) {
+	ERR_clear_error();
+	s->tlsCtx = SSL_CTX_new(TLS_client_method());
+	if (!s->tlsCtx)
+		sockFail(fn + ": cannot start TLS: " + sslText(), 0, a.line, a.col);
+	SSL_CTX_set_min_proto_version(s->tlsCtx, TLS1_2_VERSION);
+	if (verify) {
+		SSL_CTX_set_verify(s->tlsCtx, SSL_VERIFY_PEER, nullptr);
+		if (!caFile.empty()) {
+			if (SSL_CTX_load_verify_locations(s->tlsCtx, caFile.c_str(), nullptr) != 1)
+				sockFail(fn + ": cannot read the certificate file '" + caFile + "': " + sslText(), 0, a.line, a.col);
+		} else
+			SSL_CTX_set_default_verify_paths(s->tlsCtx);
+	} else
+		SSL_CTX_set_verify(s->tlsCtx, SSL_VERIFY_NONE, nullptr);
+	s->ssl = SSL_new(s->tlsCtx);
+	if (!s->ssl || SSL_set_fd(s->ssl, (int)s->fd) != 1)
+		sockFail(fn + ": cannot start TLS: " + sslText(), 0, a.line, a.col);
+	if (isIpText(host)) {
+		if (verify)
+			X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(s->ssl), host.c_str());
+	} else {
+		SSL_set_tlsext_host_name(s->ssl, host.c_str());
+		if (verify)
+			SSL_set1_host(s->ssl, host.c_str());
+	}
+	setNonBlockingFd(s->fd, true);
+	for (;;) {
+		ERR_clear_error();
+		int r = SSL_connect(s->ssl);
+		if (r == 1)
+			return;
+		int e = SSL_get_error(s->ssl, r);
+		if (e == SSL_ERROR_WANT_READ || e == SSL_ERROR_WANT_WRITE) {
+			tlsWait(a, s, e == SSL_ERROR_WANT_WRITE ? POLLOUT : POLLIN, fn, "TLS handshake");
+			continue;
+		}
+		long v = SSL_get_verify_result(s->ssl);
+		std::string why = sslText();
+		if (v != X509_V_OK)
+			why = std::string(X509_verify_cert_error_string(v)) + (why.empty() ? "" : " (" + why + ")");
+		else if (e == SSL_ERROR_SYSCALL && why.empty())
+			why = lastError();
+		else if (why.empty())
+			why = "TLS error " + std::to_string(e);
+		sockFail(fn + ": TLS handshake with " + host + " failed: " + why, e == SSL_ERROR_SYSCALL ? lastCode() : (v != X509_V_OK ? (int)v : 0), a.line, a.col);
+	}
+}
+
+static Value connectTcpImpl(Args &a, const std::string &fn) {
+		Winsock guard;
+		if (a.i(1) < 0 || a.i(1) > 65535)
+			throw ValueError(fn + ": port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
+		if (a.has(2) && a.f(2) <= 0)
+			throw ValueError(fn + ": timeout must be greater than 0", a.line, a.col);
+		addrinfo hints{}, *res = nullptr;
+		hints.ai_socktype = SOCK_STREAM;
+		int rc = lookup(a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res, a.line, a.col);
+		if (rc != 0)
+			sockFail(fn + ": cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), rc, a.line, a.col);
+		std::string why = "no address";
+		int code = 0;
+		bool timedOut = false;
+		for (addrinfo *p = res; p; p = p->ai_next) {
+			sock_t fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
+			if (invalid(fd))
+				continue;
+#ifdef SO_NOSIGPIPE
+			int one = 1;
+			setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
+#endif
+			std::unique_ptr<Sock> s(new Sock(fd, p->ai_family, SOCK_STREAM));
+			if (a.has(2))
+				s->timeout = a.f(2);
+			if (connectTo(s.get(), p->ai_addr, (socklen_t)p->ai_addrlen, why, timedOut, code, a.line, a.col)) {
+				freeaddrinfo(res);
+				return sockClass->make(s.release());
+			}
+			CLOSESOCK(fd);
+			s->fd = (sock_t)-1;
+		}
+		freeaddrinfo(res);
+		if (timedOut)
+			throw TimeoutError(fn + ": cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": no answer within " + std::to_string(a.f(2)) + " s", a.line, a.col);
+		sockFail(fn + ": cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": " + why, code, a.line, a.col);
+}
+
 extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std::string> &symbols) {
-	Module m(env, symbols, "Socket", "TCP, UDP and Unix-domain sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.");
+	Module m(env, symbols, "Socket", "TCP, UDP, Unix-domain and TLS (client) sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.");
 	std::vector<std::pair<std::string, long long>> families{{"INET", AF_INET}, {"INET6", AF_INET6}, {"UNSPEC", AF_UNSPEC}};
 #ifndef _WIN32
 	families.push_back({"UNIX", AF_UNIX});
@@ -344,9 +640,9 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		addrinfo hints{}, *res = nullptr;
 		hints.ai_family = a.has(2) ? (int)a.i(2) : AF_UNSPEC;
 		hints.ai_socktype = a.has(3) ? (int)a.i(3) : SOCK_STREAM;
-		int rc = getaddrinfo(a.s(0).c_str(), std::to_string(port).c_str(), &hints, &res);
+		int rc = lookup(a.s(0).c_str(), std::to_string(port).c_str(), &hints, &res, a.line, a.col);
 		if (rc != 0)
-			throw IOError("Socket.resolve: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+			sockFail("Socket.resolve: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), rc, a.line, a.col);
 		std::vector<Value> out;
 		for (addrinfo *p = res; p; p = p->ai_next) {
 			sockaddr_storage ss{};
@@ -373,14 +669,14 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		char host[NI_MAXHOST];
 		int rc = getnameinfo(reinterpret_cast<sockaddr *>(&ss), len, host, sizeof host, nullptr, 0, NI_NAMEREQD);
 		if (rc != 0)
-			throw IOError("Socket.reverse_lookup: no name for '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+			sockFail("Socket.reverse_lookup: no name for '" + a.s(0) + "': " + gai_strerror(rc), rc, a.line, a.col);
 		return Value::String(host);
 	});
 	m.fn("get_host_name", {}, "str", "The name of this machine.", [](Args &a) {
 		Winsock guard;
 		char name[256] = "";
 		if (gethostname(name, sizeof name - 1) != 0)
-			throw IOError("Socket.get_host_name: " + lastError(), a.line, a.col);
+			sockFail("Socket.get_host_name: " + lastError(), lastCode(), a.line, a.col);
 		return Value::String(name);
 	});
 	m.fn("is_ip_address", {{"text", "str"}}, "bool", "True when the text is an IPv4 or IPv6 address (not a host name).", [](Args &a) {
@@ -406,25 +702,55 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		int ms = a.has(3) ? (int)(a.f(3) * 1000 + 0.5) : -1;
 		if (a.has(3) && a.f(3) < 0)
 			throw ValueError("Socket.select: timeout must not be negative", a.line, a.col);
+		bool buffered = false;
+		for (const auto &e : socks[0]) {
+			auto *bs = static_cast<Sock *>(sockClass->handleOf(e, a.line, a.col));
+			if (!bs->rbuf.empty() || (bs->ssl && SSL_pending(bs->ssl) > 0))
+				buffered = true;
+		}
+		if (buffered)
+			ms = 0;
 		int r;
+#ifndef _WIN32
+		if (ms != 0 && concCanYield()) { // poll in short steps, parked in between, so the other tasks run
+			static int idle[2] = {-1, -1};
+			if (idle[0] < 0 && ::pipe(idle) != 0)
+				idle[0] = -1;
+			auto t0 = std::chrono::steady_clock::now();
+			for (;;) {
+				r = fds.empty() ? 0 : POLLFN(fds.data(), (unsigned long)fds.size(), 0);
+				if (r != 0 || idle[0] < 0)
+					break;
+				double left = ms < 0 ? 1e9 : ms / 1000.0 - std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+				if (left <= 0)
+					break;
+				concWaitFdFor(idle[0], false, std::min(left, 0.002), a.line, a.col);
+			}
+		} else
+#endif
 		do
 			r = fds.empty() ? emptyWait(ms) : POLLFN(fds.data(), (unsigned long)fds.size(), ms);
 		while (r < 0 && interrupted());
 		if (r < 0)
-			throw IOError("Socket.select: " + lastError(), a.line, a.col);
+			sockFail("Socket.select: " + lastError(), lastCode(), a.line, a.col);
 		std::vector<std::vector<Value>> out(3);
 		size_t i = 0;
 		for (int k = 0; k < 3; k++)
 			for (const auto &e : socks[k]) {
 				short rev = fds[i++].revents;
-				bool hit = k == 0 ? (rev & (POLLIN | POLLHUP | POLLERR)) != 0 : k == 1 ? (rev & (POLLOUT | POLLERR)) != 0 : (rev & (POLLERR | POLLNVAL)) != 0;
+				bool bufHit = false;
+				if (k == 0) {
+					auto *bs = static_cast<Sock *>(sockClass->handleOf(e, a.line, a.col));
+					bufHit = !bs->rbuf.empty() || (bs->ssl && SSL_pending(bs->ssl) > 0);
+				}
+				bool hit = k == 0 ? bufHit || (rev & (POLLIN | POLLHUP | POLLERR)) != 0 : k == 1 ? (rev & (POLLOUT | POLLERR)) != 0 : (rev & (POLLERR | POLLNVAL)) != 0;
 				if (hit)
 					out[k].push_back(e);
 			}
 		return Value::List({Value::List(out[0]), Value::List(out[1]), Value::List(out[2])});
 	});
 
-	Class &S = m.cls("Socket", "One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls wait until done; set_timeout makes them raise TimeoutError instead, set_blocking(false) makes them return or raise at once.");
+	Class &S = m.cls("Socket", "One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls look blocking: inside a task (other tasks alive) a call that waits parks the task and the others keep running; outside a task it blocks. set_timeout (or the timeout argument of read, read_line, write, accept) makes a wait raise TimeoutError, set_blocking(false) makes it return or raise at once; a failure is a SocketError (an IOError; e.code is the errno). Socket.connect_tls makes a TLS client.");
 	sockClass = &S;
 	S.resource([](void *p) {
 		auto *s = static_cast<Sock *>(p);
@@ -440,42 +766,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 			throw ValueError("Socket.Socket: the family must be INET, INET6 or UNIX", a.line, a.col);
 		return rawSock(a, "Socket.Socket", (int)a.i(0), (int)a.i(1), a.has(2) ? (int)a.i(2) : 0);
 	});
-	S.staticFn("connect_tcp", {{"host", "str"}, {"port", "int"}, {"timeout?", "float"}}, "Socket", "A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout (seconds) limits the connecting and is kept for later calls.", [](Args &a) {
-		Winsock guard;
-		if (a.i(1) < 0 || a.i(1) > 65535)
-			throw ValueError("Socket.Socket.connect_tcp: port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
-		if (a.has(2) && a.f(2) <= 0)
-			throw ValueError("Socket.Socket.connect_tcp: timeout must be greater than 0", a.line, a.col);
-		addrinfo hints{}, *res = nullptr;
-		hints.ai_socktype = SOCK_STREAM;
-		int rc = getaddrinfo(a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res);
-		if (rc != 0)
-			throw IOError("Socket.Socket.connect_tcp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
-		std::string why = "no address";
-		bool timedOut = false;
-		for (addrinfo *p = res; p; p = p->ai_next) {
-			sock_t fd = ::socket(p->ai_family, p->ai_socktype, p->ai_protocol);
-			if (invalid(fd))
-				continue;
-#ifdef SO_NOSIGPIPE
-			int one = 1;
-			setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, reinterpret_cast<const char *>(&one), sizeof one);
-#endif
-			std::unique_ptr<Sock> s(new Sock(fd, p->ai_family, SOCK_STREAM));
-			if (a.has(2))
-				s->timeout = a.f(2);
-			if (connectTo(s.get(), p->ai_addr, (socklen_t)p->ai_addrlen, why, timedOut)) {
-				freeaddrinfo(res);
-				return sockClass->make(s.release());
-			}
-			CLOSESOCK(fd);
-			s->fd = (sock_t)-1;
-		}
-		freeaddrinfo(res);
-		if (timedOut)
-			throw TimeoutError("Socket.Socket.connect_tcp: cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": no answer within " + std::to_string(a.f(2)) + " s", a.line, a.col);
-		throw IOError("Socket.Socket.connect_tcp: cannot connect to " + a.s(0) + ":" + std::to_string(a.i(1)) + ": " + why, a.line, a.col);
-	});
+	S.staticFn("connect_tcp", {{"host", "str"}, {"port", "int"}, {"timeout?", "float"}}, "Socket", "A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout (seconds) limits the connecting and is kept for later calls.", [](Args &a) { return connectTcpImpl(a, "Socket.Socket.connect_tcp"); });
 	S.staticFn("listen_tcp", {{"host", "str"}, {"port", "int"}, {"backlog?", "int"}}, "Socket", "A TCP socket that listens on host and port (host \"\" is every interface, port 0 picks a free one: see local_address). Address reuse is on.", [](Args &a) {
 		Winsock guard;
 		if (a.i(1) < 0 || a.i(1) > 65535)
@@ -483,9 +774,9 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		addrinfo hints{}, *res = nullptr;
 		hints.ai_socktype = SOCK_STREAM;
 		hints.ai_flags = a.s(0).empty() ? AI_PASSIVE : 0;
-		int rc = getaddrinfo(a.s(0).empty() ? nullptr : a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res);
+		int rc = lookup(a.s(0).empty() ? nullptr : a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res, a.line, a.col);
 		if (rc != 0 || !res)
-			throw IOError("Socket.Socket.listen_tcp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+			sockFail("Socket.Socket.listen_tcp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), rc, a.line, a.col);
 		sockaddr_storage ss{};
 		memcpy(&ss, res->ai_addr, res->ai_addrlen);
 		socklen_t len = (socklen_t)res->ai_addrlen;
@@ -510,9 +801,9 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		addrinfo hints{}, *res = nullptr;
 		hints.ai_socktype = SOCK_DGRAM;
 		hints.ai_flags = a.s(0).empty() ? AI_PASSIVE : 0;
-		int rc = getaddrinfo(a.s(0).empty() ? nullptr : a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res);
+		int rc = lookup(a.s(0).empty() ? nullptr : a.s(0).c_str(), std::to_string(a.i(1)).c_str(), &hints, &res, a.line, a.col);
 		if (rc != 0 || !res)
-			throw IOError("Socket.Socket.bind_udp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), a.line, a.col);
+			sockFail("Socket.Socket.bind_udp: cannot find the address '" + a.s(0) + "': " + gai_strerror(rc), rc, a.line, a.col);
 		sockaddr_storage ss{};
 		memcpy(&ss, res->ai_addr, res->ai_addrlen);
 		socklen_t len = (socklen_t)res->ai_addrlen;
@@ -529,7 +820,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		int fds[2];
 		int type = a.has(0) ? (int)a.i(0) : SOCK_STREAM;
 		if (::socketpair(AF_UNIX, type, 0, fds) != 0)
-			throw IOError("Socket.Socket.pair: " + lastError(), a.line, a.col);
+			sockFail("Socket.Socket.pair: " + lastError(), lastCode(), a.line, a.col);
 		return Value::List({sockClass->make(new Sock(fds[0], AF_UNIX, type)), sockClass->make(new Sock(fds[1], AF_UNIX, type))});
 	});
 #endif
@@ -550,8 +841,9 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 			fail(a, "Socket.Socket.listen", "cannot listen");
 		return Value::None();
 	});
-	S.method("accept", {}, "Socket", "The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives, or raises TimeoutError.", [](Args &a) {
+	S.method("accept", {{"timeout?", "float"}}, "Socket", "The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives (inside a task the other tasks keep running), or raises TimeoutError after timeout seconds (default: the socket's timeout).", [](Args &a) {
 		auto *s = a.handle<Sock>();
+		CallTimeout ct(a, 0, "Socket.Socket.accept");
 		ready(a, s, POLLIN, "Socket.Socket.accept", "cannot accept");
 		sock_t fd = ::accept(s->fd, nullptr, nullptr);
 		if (invalid(fd))
@@ -569,43 +861,36 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		targetOf(a, s, 0, "Socket.Socket.connect", addr, len);
 		std::string why;
 		bool timedOut;
-		if (!connectTo(s, reinterpret_cast<sockaddr *>(&addr), len, why, timedOut)) {
+		int code;
+		if (!connectTo(s, reinterpret_cast<sockaddr *>(&addr), len, why, timedOut, code, a.line, a.col)) {
 			if (timedOut)
-				throw TimeoutError("Socket.Socket.connect: no answer within " + secondsText(s->timeout) + " s", a.line, a.col);
-			throw IOError("Socket.Socket.connect: cannot connect: " + why, a.line, a.col);
+				throw TimeoutError("Socket.Socket.connect: no answer within " + secondsText(effTimeout(s)) + " s", a.line, a.col);
+			sockFail("Socket.Socket.connect: cannot connect: " + why, code, a.line, a.col);
 		}
 		return Value::None();
 	});
 	S.method("send", {{"data", "str | list[int]"}, {"*flags", "MessageFlag"}}, "int", "Send data; returns how many bytes were taken (may be fewer than given).", [](Args &a) {
 		std::string d = dataOf(a.v(0), "Socket.Socket.send", a.line, a.col);
 		auto *s = a.handle<Sock>();
-		ready(a, s, POLLOUT, "Socket.Socket.send", "cannot send");
-		auto n = ::send(s->fd, d.data(), d.size(), (int)a.flags(1) | MSG_NOSIGNAL);
-		if (n < 0)
-			fail(a, "Socket.Socket.send", "cannot send");
-		return Value::Int((long long)n);
+		return Value::Int((long long)ioSend(a, s, d.data(), d.size(), (int)a.flags(1), "Socket.Socket.send"));
 	});
 	S.method("send_all", {{"data", "str | list[int]"}, {"*flags", "MessageFlag"}}, "None", "Send all of the data, in as many pieces as it takes.", [](Args &a) {
 		std::string d = dataOf(a.v(0), "Socket.Socket.send_all", a.line, a.col);
 		auto *s = a.handle<Sock>();
 		int flags = (int)a.flags(1) | MSG_NOSIGNAL;
 		for (size_t off = 0; off < d.size();) {
-			ready(a, s, POLLOUT, "Socket.Socket.send_all", "cannot send");
-			auto n = ::send(s->fd, d.data() + off, d.size() - off, flags);
-			if (n <= 0)
+			size_t n = ioSend(a, s, d.data() + off, d.size() - off, flags, "Socket.Socket.send_all");
+			if (n == 0)
 				fail(a, "Socket.Socket.send_all", "cannot send");
-			off += (size_t)n;
+			off += n;
 		}
 		return Value::None();
 	});
 	auto recv = [](Args &a, const std::string &fn) {
 		auto *s = a.handle<Sock>();
 		std::string buf((size_t)sizeArg(a, 0, fn), '\0');
-		ready(a, s, POLLIN, fn, "cannot receive");
-		auto n = ::recv(s->fd, &buf[0], buf.size(), (int)a.flags(1));
-		if (n < 0)
-			fail(a, fn, "cannot receive");
-		buf.resize((size_t)n);
+		size_t n = ioRecv(a, s, &buf[0], buf.size(), (int)a.flags(1), fn);
+		buf.resize(n);
 		return buf;
 	};
 	S.method("recv", {{"size", "int"}, {"*flags", "MessageFlag"}}, "str", "Up to size bytes as a str. \"\" means the other side closed the connection.", [recv](Args &a) { return Value::String(recv(a, "Socket.Socket.recv")); });
@@ -615,18 +900,68 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		size_t want = (size_t)sizeArg(a, 0, fn);
 		std::string buf(want, '\0');
 		for (size_t off = 0; off < want;) {
-			ready(a, s, POLLIN, fn, "cannot receive");
-			auto n = ::recv(s->fd, &buf[off], want - off, 0);
-			if (n < 0)
-				fail(a, fn, "cannot receive");
+			size_t n = ioRecv(a, s, &buf[off], want - off, 0, fn);
 			if (n == 0)
-				throw IOError(fn + ": the other side closed the connection after " + std::to_string(off) + " of " + std::to_string(want) + " bytes", a.line, a.col);
-			off += (size_t)n;
+				sockFail(fn + ": the other side closed the connection after " + std::to_string(off) + " of " + std::to_string(want) + " bytes", 0, a.line, a.col);
+			off += n;
 		}
 		return buf;
 	};
 	S.method("recv_exact", {{"size", "int"}}, "str", "Exactly size bytes as a str, waiting for all of them. Raises IOError when the other side closes first.", [exact](Args &a) { return Value::String(exact(a, "Socket.Socket.recv_exact")); });
 	S.method("recv_exact_bytes", {{"size", "int"}}, "list[int]", "Exactly size bytes as a list of ints.", [exact](Args &a) { return bytesValue(exact(a, "Socket.Socket.recv_exact_bytes")); });
+
+	S.method("read", {{"size", "int"}, {"timeout?", "float"}}, "str", "Up to size bytes as a str (what arrived, at least one byte); \"\" means the other side closed the connection. timeout (seconds) limits the wait: TimeoutError. Inside a task the other tasks run while it waits.", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		CallTimeout ct(a, 1, "Socket.Socket.read");
+		std::string buf((size_t)sizeArg(a, 0, "Socket.Socket.read"), '\0');
+		buf.resize(ioRecv(a, s, &buf[0], buf.size(), 0, "Socket.Socket.read"));
+		return Value::String(buf);
+	});
+	S.method("read_line", {{"timeout?", "float"}}, "str | None", "One line, without its line end (\\n or \\r\\n); the rest stays for the next read. None at the end of the data (the other side closed). A last line without a line end is returned as it is.", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		CallTimeout ct(a, 0, "Socket.Socket.read_line");
+		for (;;) {
+			size_t at = s->rbuf.find('\n');
+			if (at != std::string::npos) {
+				std::string line = s->rbuf.substr(0, at);
+				s->rbuf.erase(0, at + 1);
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				return Value::String(line);
+			}
+			if (s->rbuf.size() > (1u << 26))
+				throw ValueError("Socket.Socket.read_line: the line is longer than 64 MB", a.line, a.col);
+			char tmp[8192];
+			size_t n = ioRecvRaw(a, s, tmp, sizeof tmp, 0, "Socket.Socket.read_line");
+			if (n == 0) {
+				if (s->rbuf.empty())
+					return Value::None();
+				std::string line;
+				line.swap(s->rbuf);
+				return Value::String(line);
+			}
+			s->rbuf.append(tmp, n);
+		}
+	});
+	S.method("write", {{"data", "str | list[int]"}, {"timeout?", "float"}}, "None", "Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.", [](Args &a) {
+		std::string d = dataOf(a.v(0), "Socket.Socket.write", a.line, a.col);
+		auto *s = a.handle<Sock>();
+		CallTimeout ct(a, 1, "Socket.Socket.write");
+		for (size_t off = 0; off < d.size();) {
+			size_t n = ioSend(a, s, d.data() + off, d.size() - off, 0, "Socket.Socket.write");
+			if (n == 0)
+				fail(a, "Socket.Socket.write", "cannot send");
+			off += n;
+		}
+		return Value::None();
+	});
+	S.method("is_tls", {}, "bool", "True for a socket made by connect_tls (the data is encrypted).", [](Args &a) { return Value::Bool(a.handle<Sock>()->ssl != nullptr); });
+	S.staticFn("connect_tls", {{"host", "str"}, {"port", "int"}, {"timeout?", "float"}, {"verify?", "bool"}, {"ca_file?", "str"}}, "Socket", "A TCP socket to host and port with TLS (OpenSSL): connects, then runs the handshake. The server's certificate is checked against the system's authorities (or ca_file, a PEM file) and against the host name; verify = false skips the check (only for tests). timeout (seconds) limits the connecting and every later wait. A failed handshake or certificate is a SocketError; the socket reads and writes like any other (recv, read, read_line, send_all, write).", [](Args &a) {
+		Value v = connectTcpImpl(a, "Socket.Socket.connect_tls");
+		Sock *s = static_cast<Sock *>(sockClass->handleOf(v, a.line, a.col));
+		tlsHandshake(a, s, a.s(0), a.has(3) ? a.b(3) : true, a.has(4) ? a.s(4) : "", "Socket.Socket.connect_tls");
+		return v;
+	});
 	S.method("send_to", {{"data", "str | list[int]"}, {"address", "Address"}, {"*flags", "MessageFlag"}}, "int", "Send one UDP datagram to an Address.", [](Args &a) {
 		auto *s = a.handle<Sock>();
 		std::string d = dataOf(a.v(0), "Socket.Socket.send_to", a.line, a.col);
@@ -657,7 +992,8 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 	});
 	S.method("set_blocking", {{"blocking", "bool"}}, "None", "false: a call that would wait raises TimeoutError at once; true is the default.", [](Args &a) {
 		auto *s = a.handle<Sock>();
-		setBlocking(a, s, a.b(0), "Socket.Socket.set_blocking");
+		if (!s->ssl) // a TLS socket's descriptor is always non-blocking (the waiting is done here)
+			setBlocking(a, s, a.b(0), "Socket.Socket.set_blocking");
 		s->blocking = a.b(0);
 		return Value::None();
 	});
@@ -677,10 +1013,13 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		return s->timeout < 0 ? Value::None() : Value::Float(s->timeout);
 	});
 	S.method("wait_readable", {{"timeout?", "float"}}, "bool", "Wait until the socket can be read (data arrived, a connection waits to be accepted, or the other side closed). False when timeout seconds pass first; without timeout it waits for ever.", [](Args &a) {
-		return Value::Bool(waitFor(a.handle<Sock>()->fd, POLLIN, a.has(0) ? a.f(0) : -1));
+		auto *s = a.handle<Sock>();
+		if (!s->rbuf.empty() || (s->ssl && SSL_pending(s->ssl) > 0))
+			return Value::Bool(true);
+		return Value::Bool(waitFor(s->fd, POLLIN, a.has(0) ? a.f(0) : -1, a.line, a.col));
 	});
 	S.method("wait_writable", {{"timeout?", "float"}}, "bool", "Wait until the socket can be written (or a non-blocking connect is done). False when timeout seconds pass first.", [](Args &a) {
-		return Value::Bool(waitFor(a.handle<Sock>()->fd, POLLOUT, a.has(0) ? a.f(0) : -1));
+		return Value::Bool(waitFor(a.handle<Sock>()->fd, POLLOUT, a.has(0) ? a.f(0) : -1, a.line, a.col));
 	});
 	S.method("set_option", {{"option", "Option"}, {"value", "int | bool"}}, "None", "Set an integer socket option, for example set_option(Option.REUSE_ADDR, true).", [](Args &a) {
 		int v = a.v(1).type == ValueType::BOOL ? (a.b(1) ? 1 : 0) : (int)a.i(1);
@@ -744,7 +1083,8 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		if (ioctl(a.handle<Sock>()->fd, FIONREAD, &n) != 0)
 #endif
 			fail(a, "Socket.Socket.available", "cannot ask");
-		return Value::Int((long long)n);
+		auto *bs = a.handle<Sock>();
+		return Value::Int((long long)n + (long long)bs->rbuf.size() + (bs->ssl ? SSL_pending(bs->ssl) : 0));
 	});
 	S.method("join_multicast", {{"group", "str"}, {"interface?", "str"}}, "None", "Receive the datagrams sent to a multicast group (an IP address). interface is a local IPv4 address, or for IPv6 an interface name.", [](Args &a) {
 		if (!membership(a, a.handle<Sock>(), true, "Socket.Socket.join_multicast"))

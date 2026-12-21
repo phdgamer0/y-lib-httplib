@@ -1,0 +1,65 @@
+import Socket
+
+~ Socket 0.2: read / read_line / write, per-call timeouts, SocketError with the errno, DNS through the helper path
+
+define function lines(): {
+    let server = Socket.Socket.listen_tcp("127.0.0.1", 0)
+    let port = server.local_address().port
+    let client = Socket.Socket.connect_tcp("127.0.0.1", port)
+    let conn = server.accept()
+    println(client.is_tls(), conn.is_tls())
+    conn.write("first line\r\nsecond\nthird without end")
+    println(client.read_line(), client.read_line())
+    println(client.available(), client.wait_readable(1))
+    println(client.read(5))
+    conn.write(" more\n")
+    println(client.read_line())
+    conn.write([104, 105, 10])
+    println(client.read_line())
+    conn.shutdown()
+    println(client.read_line(), client.read(10) === "")
+    client.write("to the server\n")
+    println(conn.read_line(1.0))
+    ~ nothing to read: the per-call timeout wins over the socket's (none)
+    try: { conn.read_line(0.05) } catch TimeoutError as e do: { println("read_line:", e.message.startswith("Socket.Socket.read_line: cannot receive: nothing arrived within 0.05 s")) }
+    try: { conn.read(10, 0.05) } catch TimeoutError as e do: { println("read:", e.message.startswith("Socket.Socket.read: cannot receive: nothing arrived within 0.05 s")) }
+    println(conn.timeout())
+    try: { server.accept(0.05) } catch TimeoutError as e do: { println("accept:", e.message.startswith("Socket.Socket.accept: cannot accept: nothing arrived within 0.05 s")) }
+    try: { conn.read(10, -1) } catch ValueError as e do: { println(e.message) }
+    client.close()
+    conn.close()
+    server.close()
+}
+
+define function failures(): {
+    let probe = Socket.Socket.listen_tcp("127.0.0.1", 0)
+    let port = probe.local_address().port
+    probe.close()
+    try: { Socket.Socket.connect_tcp("127.0.0.1", port, 1.0) } catch SocketError as e do: { println("refused:", e.code > 0, e.message.startswith("Socket.Socket.connect_tcp: cannot connect to 127.0.0.1:")) }
+    try: { Socket.Socket.connect_tcp("127.0.0.1", port, 1.0) } catch IOError as e do: { println("a SocketError is an IOError:", e.code > 0) }
+    try: { Socket.resolve("no-such-host.invalid") } catch SocketError as e do: { println("resolve:", e.code !== 0) }
+    let a = Socket.Socket.listen_tcp("127.0.0.1", 0)
+    let b = Socket.Socket(Socket.Family.INET, Socket.Type.STREAM)
+    try: { b.bind("127.0.0.1", a.local_address().port) } catch SocketError as e do: { println("in use:", e.code > 0) }
+    let c = Socket.Socket.connect_tcp("127.0.0.1", a.local_address().port)
+    let d = a.accept()
+    d.set_linger(true, 0)
+    d.close()
+    try: { c.write("x") c.write("y") c.write("z") c.read(5) } catch SocketError as e do: { println("reset:", e.code > 0) }
+    try: { Socket.Socket.connect_tls("127.0.0.1", port, 1.0) } catch SocketError as e do: { println("tls refused:", e.code > 0) }
+}
+
+define function udp_and_names(): {
+    let a = Socket.Socket.bind_udp("127.0.0.1", 0)
+    let b = Socket.Socket.bind_udp("127.0.0.1", 0)
+    b.send_to("hello udp", a.local_address())
+    let got = a.recv_from(100)
+    println(got.data, got.address.port === b.local_address().port)
+    println(Socket.resolve("localhost", 80)[0].port, Socket.resolve("127.0.0.1", 9)[0].host)
+}
+
+define function main(): {
+    lines()
+    failures()
+    udp_and_names()
+}

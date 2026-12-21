@@ -1,0 +1,21 @@
+false false
+first line second
+17 true
+third
+ without end more
+hi
+None true
+to the server
+read_line: true
+read: true
+None
+accept: true
+Socket.Socket.read: timeout must not be negative
+refused: true true
+a SocketError is an IOError: true
+resolve: true
+in use: true
+reset: true
+tls refused: true
+hello udp true
+80 127.0.0.1

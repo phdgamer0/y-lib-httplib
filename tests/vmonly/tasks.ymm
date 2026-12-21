@@ -1,0 +1,72 @@
+import Socket
+
+~ Socket calls inside tasks (VM only): a call that waits parks its task and the others run; a cancel, a deadline or a timeout ends the wait
+
+define function echo_server(server: Socket.Socket): {
+    let conn = server.accept()
+    while true do: {
+        let line = conn.read_line()
+        if line === None: { break }
+        sleep(0.05)
+        conn.write("echo " + line + "\n")
+    }
+    conn.close()
+}
+
+define function ticker(counter: Atomic[int]): {
+    while true do: {
+        sleep(0.01)
+        counter.add(1)
+    }
+}
+
+define function main(): {
+    let server = Socket.Socket.listen_tcp("127.0.0.1", 0)
+    let port = server.local_address().port
+    let ticks = Atomic[int](0)
+    let t = spawn<<@ticks>>: { ticker(ticks) }
+    let srv = spawn<<server>>: { echo_server(server) }
+
+    ~ the client waits for the answer while the server task and the ticker run
+    let client = Socket.Socket.connect_tcp("127.0.0.1", port)
+    client.write("hello\n")
+    println(client.read_line())
+    client.write("again\n")
+    println(client.read_line())
+    println("ticks while waiting:", ticks.load() > 0)
+
+    ~ a read that nobody answers: the ticker keeps counting during the wait, the per-call timeout ends it
+    let before = ticks.load()
+    try: { client.read_line(0.15) } catch TimeoutError as e do: { println("timeout:", e.message.startswith("Socket.Socket.read_line")) }
+    println("ticked during the wait:", ticks.load() - before >= 5)
+
+    ~ a deadline of the task ends a blocked read with DeadlineError, cancel() with CancelledError
+    let waiter = spawn<<client>>: {
+        try: { client.read_line() } catch DeadlineError do: { println("deadline in read_line") }
+    }
+    waiter.cancel_after(0.1)
+    waiter.join()
+    let waiter2 = spawn<<client>>: {
+        try: { client.read_line() } catch CancelledError do: { println("cancelled in read_line") }
+    }
+    sleep(0.05)
+    waiter2.cancel()
+    waiter2.join()
+
+    ~ DNS inside a task: resolve does not hold up the ticker
+    let found = spawn<<>>: { return length(Socket.resolve("localhost", 80)) > 0 }
+    println("resolved:", found.join())
+
+    ~ select inside a task keeps the others running
+    let sel = spawn<<client>>: { return length(Socket.select([client], None, None, 0.1)[0]) }
+    let b2 = ticks.load()
+    println("select ready:", sel.join(), ticks.load() - b2 >= 3)
+
+    client.shutdown()
+    srv.join()
+    t.cancel()
+    t.join()
+    client.close()
+    server.close()
+    println("done")
+}

@@ -1,0 +1,10 @@
+echo hello
+echo again
+ticks while waiting: true
+timeout: true
+ticked during the wait: true
+deadline in read_line
+cancelled in read_line
+resolved: true
+select ready: 0 true
+done

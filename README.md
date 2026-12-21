@@ -41,7 +41,7 @@ define function main(): {
 | `Request`, `ServerResponse` | given to every handler | `request.method`, `path`, `query`, `params`, `matches`, `body`, `headers`, `form`, `files`, `ranges`, `remote_addr`, `sni`, `client_cert`, `header(...)`, `bytes()`; `response.status`, `body`, `content_type`, `headers`, `set_content`, `set_header`, `set_redirect`, `set_file`, `set_stream`, `set_events` |
 | `FormItem`, `ServerEvent`, `PeerCertificate` | `Http.FormItem(name, content, filename?, content_type?)`, `FormItem.from_file(name, path)`, `Http.ServerEvent(data, event?, id?, retry?)` | the parts of a multipart form, a server-sent event, a TLS client's certificate |
 | `WebSocketClient`, `WebSocketConnection`, `WebSocketMessage` | `Http.WebSocketClient("ws://host/path")`; a server's `websocket` handler gets the connection | `connect`, `send`, `send_bytes`, `read`, `disconnect`, `is_open`, `protocol`, `set_headers`, `set_ca_pem`, `set_verify`, ...; `conn.send`, `send_bytes`, `disconnect`, `is_open`, field `request` |
-| `Socket.Socket` | `Socket.Socket(Family.INET, Type.STREAM)`, `Socket.Socket.connect_tcp(host, port, timeout?)`, `Socket.Socket.listen_tcp(host, port)`, `Socket.Socket.bind_udp(host, port)`, `Socket.Socket.pair()` | `bind`, `listen`, `accept`, `connect`, `send`, `send_all`, `recv`, `recv_bytes`, `recv_exact`, `send_to`, `recv_from`, `set_timeout`, `set_blocking`, `wait_readable`, `wait_writable`, `set_option`, `get_option`, `set_linger`, `shutdown`, `local_address`, `peer_address`, `available`, `join_multicast`, `leave_multicast` |
+| `Socket.Socket` | `Socket.Socket(Family.INET, Type.STREAM)`, `Socket.Socket.connect_tcp(host, port, timeout?)`, `Socket.Socket.connect_tls(host, port, timeout?, verify?, ca_file?)`, `Socket.Socket.listen_tcp(host, port)`, `Socket.Socket.bind_udp(host, port)`, `Socket.Socket.pair()` | `bind`, `listen`, `accept`, `connect`, `send`, `send_all`, `recv`, `recv_bytes`, `recv_exact`, `read`, `read_line`, `write`, `is_tls`, `send_to`, `recv_from`, `set_timeout`, `set_blocking`, `wait_readable`, `wait_writable`, `set_option`, `get_option`, `set_linger`, `shutdown`, `local_address`, `peer_address`, `available`, `join_multicast`, `leave_multicast` |
 | `Socket.Address`, `Socket.Datagram` | `Socket.Address("127.0.0.1", 8080)`; `recv_from` returns a `Datagram` | fields `host`, `port`; `to_str()`; `data`, `address`, `bytes()` |
 
 Functions that belong to no object are module functions with snake_case names. `Http`: `url_encode`, `url_decode`,
@@ -222,3 +222,7 @@ registers them in `~/.yenv/lib/`.
 ## License
 
 This project is licensed under the same license as the **y--** programming language. See the [LICENSE](LICENSE) file for details.
+
+### Socket and tasks (0.2.0)
+
+Inside a task (VM, other tasks alive) a waiting `Socket` call parks the task and the others run; `Socket.resolve` and connects look names up on a helper thread. `read`, `read_line`, `write` and `accept` take a `timeout` (seconds, TimeoutError). Failures are `SocketError` (an IOError, `e.code` is the errno). `connect_tls` is a TLS client (OpenSSL, certificate checked unless `verify` is false). Needs ymm with `concWaitFdFor` (concurrency 1.3). VM-only tests: `tests/vmonly.sh <build dir> <ymm>`.

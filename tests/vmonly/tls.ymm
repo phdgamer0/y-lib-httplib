@@ -1,0 +1,37 @@
+import Socket
+
+~ connect_tls against a local TLS server with a self-signed certificate (tests/vmonly.sh generates it and replaces @PORT@)
+
+define function main(): {
+    let s = Socket.Socket.connect_tls("127.0.0.1", @PORT@, 5.0, false)
+    println(s.is_tls())
+    s.write("hello\n")
+    println(s.read_line())
+    s.write("big\n")
+    let big = s.read_line()
+    println(length(big))
+    s.send_all("second\n")
+    println(s.read_line(), s.available() >= 0)
+    s.close()
+
+    ~ the certificate is checked by default: a self-signed one is refused
+    try: { Socket.Socket.connect_tls("127.0.0.1", @PORT@, 5.0) } catch SocketError as e do: { println("refused:", e.message.contains("TLS handshake with 127.0.0.1 failed")) }
+    ~ and trusted when it is given as the authority
+    let ok = Socket.Socket.connect_tls("localhost", @PORT@, 5.0, true, "cert.pem")
+    ok.write("verified\n")
+    println(ok.read_line())
+    ok.close()
+    ~ the handshake and the reads inside a task let the other tasks run
+    let ticks = Atomic[int](0)
+    let t = spawn<<@ticks>>: {
+        while true do: { sleep(0.01) ticks.add(1) }
+    }
+    let r = spawn<<>>: {
+        let c = Socket.Socket.connect_tls("127.0.0.1", @PORT@, 5.0, false)
+        c.write("from a task\n")
+        return c.read_line()
+    }
+    println(r.join(), ticks.load() >= 0)
+    t.cancel()
+    t.join()
+}

@@ -1,6 +1,6 @@
 .TH SOCKET 3 "" "y--" "y-- library"
 .SH NAME
-Socket \- TCP, UDP and Unix\-domain sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.
+Socket \- TCP, UDP, Unix\-domain and TLS (client) sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.
 .SH SYNOPSIS
 import Socket
 .SH FUNCTION
@@ -70,7 +70,7 @@ The data as bytes.
 .SH CLASS
 .B Socket.Socket
 .PP
-One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready\-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls wait until done; set_timeout makes them raise TimeoutError instead, set_blocking(false) makes them return or raise at once. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready\-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls look blocking: inside a task (other tasks alive) a call that waits parks the task and the others keep running; outside a task it blocks. set_timeout (or the timeout argument of read, read_line, write, accept) makes a wait raise TimeoutError, set_blocking(false) makes it return or raise at once; a failure is a SocketError (an IOError; e.code is the errno). Socket.connect_tls makes a TLS client. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 .SH CONSTRUCTOR
 .B Socket.Socket(family: Family, type: Type, protocol?: Protocol) \-> Socket
 .PP
@@ -91,6 +91,10 @@ A UDP socket bound to host and port (host "" is every interface, port 0 picks a 
 .B Socket.pair(type?: Type) \-> list[Socket]
 .PP
 Two Unix\-domain sockets connected to each other (type STREAM by default). Not on Windows.
+.SH STATIC
+.B Socket.connect_tls(host: str, port: int, timeout?: float, verify?: bool, ca_file?: str) \-> Socket
+.PP
+A TCP socket to host and port with TLS (OpenSSL): connects, then runs the handshake. The server's certificate is checked against the system's authorities (or ca_file, a PEM file) and against the host name; verify = false skips the check (only for tests). timeout (seconds) limits the connecting and every later wait. A failed handshake or certificate is a SocketError; the socket reads and writes like any other (recv, read, read_line, send_all, write).
 .SH METHOD
 .B Socket.close() \-> None
 .PP
@@ -108,9 +112,9 @@ Give the socket a local address: an Address, or a host and a port. Host "" means
 .PP
 Wait for TCP connections (backlog default 16).
 .SH METHOD
-.B Socket.accept() \-> Socket
+.B Socket.accept(timeout?: float) \-> Socket
 .PP
-The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives, or raises TimeoutError.
+The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives (inside a task the other tasks keep running), or raises TimeoutError after timeout seconds (default: the socket's timeout).
 .SH METHOD
 .B Socket.connect(host: Address | str, port?: int) \-> None
 .PP
@@ -139,6 +143,22 @@ Exactly size bytes as a str, waiting for all of them. Raises IOError when the ot
 .B Socket.recv_exact_bytes(size: int) \-> list[int]
 .PP
 Exactly size bytes as a list of ints.
+.SH METHOD
+.B Socket.read(size: int, timeout?: float) \-> str
+.PP
+Up to size bytes as a str (what arrived, at least one byte); "" means the other side closed the connection. timeout (seconds) limits the wait: TimeoutError. Inside a task the other tasks run while it waits.
+.SH METHOD
+.B Socket.read_line(timeout?: float) \-> str | None
+.PP
+One line, without its line end (\\n or \\r\\n); the rest stays for the next read. None at the end of the data (the other side closed). A last line without a line end is returned as it is.
+.SH METHOD
+.B Socket.write(data: str | list[int], timeout?: float) \-> None
+.PP
+Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.
+.SH METHOD
+.B Socket.is_tls() \-> bool
+.PP
+True for a socket made by connect_tls (the data is encrypted).
 .SH METHOD
 .B Socket.send_to(data: str | list[int], address: Address, *flags: MessageFlag) \-> int
 .PP

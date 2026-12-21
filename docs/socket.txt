@@ -1,5 +1,5 @@
 MODULE: Socket
-PURPOSE: TCP, UDP and Unix-domain sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.
+PURPOSE: TCP, UDP, Unix-domain and TLS (client) sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.
 
 Import:
     import Socket
@@ -71,7 +71,7 @@ METHOD: Datagram.bytes() -> list[int]
 
 ----------------------------------------------------------------------------
 CLASS: Socket.Socket
-    One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls wait until done; set_timeout makes them raise TimeoutError instead, set_blocking(false) makes them return or raise at once. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    One socket (a Unix socket's file is removed when it is closed): Socket(Family.INET, Type.STREAM) or one of the ready-made ones (Socket.connect_tcp, Socket.listen_tcp, Socket.bind_udp). It is closed by close(), by `delete`, or when the last reference dies. Calls look blocking: inside a task (other tasks alive) a call that waits parks the task and the others keep running; outside a task it blocks. set_timeout (or the timeout argument of read, read_line, write, accept) makes a wait raise TimeoutError, set_blocking(false) makes it return or raise at once; a failure is a SocketError (an IOError; e.code is the errno). Socket.connect_tls makes a TLS client. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
 CONSTRUCTOR: Socket.Socket(family: Family, type: Type, protocol?: Protocol) -> Socket
@@ -94,6 +94,10 @@ STATIC: Socket.pair(type?: Type) -> list[Socket]
     Two Unix-domain sockets connected to each other (type STREAM by default). Not on Windows.
 
 
+STATIC: Socket.connect_tls(host: str, port: int, timeout?: float, verify?: bool, ca_file?: str) -> Socket
+    A TCP socket to host and port with TLS (OpenSSL): connects, then runs the handshake. The server's certificate is checked against the system's authorities (or ca_file, a PEM file) and against the host name; verify = false skips the check (only for tests). timeout (seconds) limits the connecting and every later wait. A failed handshake or certificate is a SocketError; the socket reads and writes like any other (recv, read, read_line, send_all, write).
+
+
 METHOD: Socket.close() -> None
     Release the resource now. Safe to call twice.
 
@@ -110,8 +114,8 @@ METHOD: Socket.listen(backlog?: int) -> None
     Wait for TCP connections (backlog default 16).
 
 
-METHOD: Socket.accept() -> Socket
-    The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives, or raises TimeoutError.
+METHOD: Socket.accept(timeout?: float) -> Socket
+    The next incoming TCP connection, as a new socket (its peer_address says who connected). Waits until one arrives (inside a task the other tasks keep running), or raises TimeoutError after timeout seconds (default: the socket's timeout).
 
 
 METHOD: Socket.connect(host: Address | str, port?: int) -> None
@@ -140,6 +144,22 @@ METHOD: Socket.recv_exact(size: int) -> str
 
 METHOD: Socket.recv_exact_bytes(size: int) -> list[int]
     Exactly size bytes as a list of ints.
+
+
+METHOD: Socket.read(size: int, timeout?: float) -> str
+    Up to size bytes as a str (what arrived, at least one byte); "" means the other side closed the connection. timeout (seconds) limits the wait: TimeoutError. Inside a task the other tasks run while it waits.
+
+
+METHOD: Socket.read_line(timeout?: float) -> str | None
+    One line, without its line end (\n or \r\n); the rest stays for the next read. None at the end of the data (the other side closed). A last line without a line end is returned as it is.
+
+
+METHOD: Socket.write(data: str | list[int], timeout?: float) -> None
+    Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.
+
+
+METHOD: Socket.is_tls() -> bool
+    True for a socket made by connect_tls (the data is encrypted).
 
 
 METHOD: Socket.send_to(data: str | list[int], address: Address, *flags: MessageFlag) -> int
