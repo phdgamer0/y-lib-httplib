@@ -23,7 +23,7 @@ ServerState::~ServerState() {
 			net::close_fd(wake[i]);
 }
 
-// ---- values: a request in, a response out (under the bridge lock)
+// ---- values: a request in, a response out (objects of the calling worker)
 Value headersDict(const Hdrs &h) {
 	ValueMap out;
 	for (const auto &kv : h.v) {
@@ -449,22 +449,15 @@ struct Invoked {
 };
 static Invoked invoke(const YValP &fn, const ReqData &rq, const ReplyData &seed, const std::string &what, const std::string &errText = "") {
 	Invoked o;
-	GVal reqv, resv, f, t, ret;
-	{
-		ConcBridgeGuard g;
-		reqv.v = requestValue(rq);
-		resv.v = responseValue(seed);
-		f.v = fn->v;
-		if (!errText.empty())
-			t.v = Value::String(errText);
-	}
+	// No bridge lock: these objects are this worker's own (the VM links an object into a list of its thread) and the classes are only read.
+	// Holding it here made every request of every worker wait for one lock.
+	const Value reqv = requestValue(rq), resv = responseValue(seed);
 	try {
 		if (errText.empty())
-			ret.v = callY(f.v, {reqv.v, resv.v});
+			callY(fn->v, {reqv, resv});
 		else
-			ret.v = callY(f.v, {reqv.v, resv.v, t.v});
-		ConcBridgeGuard g;
-		o.r = readResponse(resv.v, what);
+			callY(fn->v, {reqv, resv, Value::String(errText)});
+		o.r = readResponse(resv, what);
 	} catch (const LangError &e) {
 		if (e.type == "CancelledError")
 			throw;
@@ -495,19 +488,12 @@ static void routeRequest(ServerState &s, ReqData &rq, ReplyData &out, const Rout
 		failed = false;
 		if (!h)
 			return;
-		GVal reqv, resv, f, ret;
-		{
-			ConcBridgeGuard g;
-			reqv.v = requestValue(rq);
-			resv.v = responseValue(seed);
-			f.v = (*h)->v;
-		}
+		const Value reqv = requestValue(rq), resv = responseValue(seed); // this worker's own objects: no bridge lock (see invoke)
 		try {
-			ret.v = callY(f.v, {reqv.v, resv.v});
-			ConcBridgeGuard g;
-			handled = ret.v.type == ValueType::INT && ret.v.asInt() == 1;
+			const Value ret = callY((*h)->v, {reqv, resv});
+			handled = ret.type == ValueType::INT && ret.asInt() == 1;
 			if (handled || takeAnswer)
-				seed = readResponse(resv.v, std::string("Http.Server.") + name);
+				seed = readResponse(resv, std::string("Http.Server.") + name);
 		} catch (const LangError &e) {
 			if (e.type == "CancelledError")
 				throw;
