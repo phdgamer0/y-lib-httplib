@@ -1,644 +1,650 @@
-// HTTP client: Client, Response, streams and server-sent events.
-#include "state.hpp"
+// HTTP client: Http.get(...) for scripts, Http.Client for a session (keep-alive, TLS, redirects), streams and server-sent events.
+// A call parks the task while it waits, so a server of the same program (or other tasks) keeps running.
+#include "http.hpp"
+#include "wire.hpp"
+#include <algorithm>
 #include <fstream>
-#include <openssl/pem.h>
-#include <openssl/ssl.h>
 using namespace ymmlib;
-
-struct Cfg { // everything a connection is set up with
-	httplib::Headers headers;
-	std::string user, password, token, caFile, caDir, caPem, certPem, keyPem, keyPassword, proxyHost, proxyUser, proxyPassword, proxyToken, iface;
-	int proxyPort = 0;
-	bool digest = false, proxyDigest = false;
-	std::map<std::string, std::string> hostMap;
-	double connectT = 30, readT = 30, writeT = 30, maxTime = 0;
-	long long maxBody = -1, family = 0, minTls = 0, maxTls = 0;
-	bool follow = true, verify = true, verifyHost = true, compress = false, decompress = true, noDelay = false, keepAlive = true, pathEncode = true, urlEncode = true;
-};
-struct ClientState {
-	std::string base, prefix, host; // "https://host:port", "/api" (or ""), the host name
-	bool tls = false;
-	Cfg cfg;
-	std::unique_ptr<httplib::Client> cli;
-	Value onDownload, onUpload, onLog, onError;
-};
-
-static void splitTime(double d, time_t &sec, time_t &usec) {
-	sec = (time_t)d;
-	usec = (time_t)((d - (double)sec) * 1e6);
-}
-static std::unique_ptr<httplib::Client> buildClient(const std::string &base, const Cfg &o, ClientState *st, const std::string &fn, int l, int c) {
-	std::unique_ptr<httplib::Client> cli(new httplib::Client(base));
-	if (!cli->is_valid())
-		throw ValueError(fn + ": cannot use '" + base + "' as a server address", l, c);
-	time_t sec, usec;
-	splitTime(o.connectT, sec, usec);
-	cli->set_connection_timeout(sec, usec);
-	splitTime(o.readT, sec, usec);
-	cli->set_read_timeout(sec, usec);
-	splitTime(o.writeT, sec, usec);
-	cli->set_write_timeout(sec, usec);
-	if (o.maxTime > 0)
-		cli->set_max_timeout((time_t)(o.maxTime * 1000));
-	cli->set_follow_location(o.follow);
-	cli->enable_server_certificate_verification(o.verify);
-	cli->enable_server_hostname_verification(o.verifyHost);
-	cli->set_compress(o.compress);
-	cli->set_decompress(o.decompress);
-	cli->set_tcp_nodelay(o.noDelay);
-	cli->set_keep_alive(o.keepAlive);
-	cli->set_path_encode(o.pathEncode);
-	cli->set_url_encode(o.urlEncode);
-	cli->set_default_headers(o.headers);
-	if (o.maxBody >= 0)
-		cli->set_payload_max_length((size_t)o.maxBody);
-	if (o.family)
-		cli->set_address_family(o.family == 4 ? AF_INET : AF_INET6);
-	if (!o.iface.empty())
-		cli->set_interface(o.iface);
-	if (!o.hostMap.empty())
-		cli->set_hostname_addr_map(o.hostMap);
-	if (!o.caFile.empty() || !o.caDir.empty())
-		cli->set_ca_cert_path(o.caFile, o.caDir);
-	if (!o.caPem.empty())
-		cli->load_ca_cert_store(o.caPem.data(), o.caPem.size());
-	if (!o.user.empty()) {
-		if (o.digest)
-			cli->set_digest_auth(o.user, o.password);
-		else
-			cli->set_basic_auth(o.user, o.password);
-	}
-	if (!o.token.empty())
-		cli->set_bearer_token_auth(o.token);
-	if (!o.proxyHost.empty()) {
-		cli->set_proxy(o.proxyHost, o.proxyPort);
-		if (!o.proxyUser.empty()) {
-			if (o.proxyDigest)
-				cli->set_proxy_digest_auth(o.proxyUser, o.proxyPassword);
-			else
-				cli->set_proxy_basic_auth(o.proxyUser, o.proxyPassword);
-		}
-		if (!o.proxyToken.empty())
-			cli->set_proxy_bearer_token_auth(o.proxyToken);
-	}
-	if (!o.certPem.empty() || o.minTls || o.maxTls) {
-		void *ctx = cli->tls_context();
-		if (!ctx)
-			throw ValueError(fn + ": a client certificate or a TLS version needs an https address", l, c);
-		if (!o.certPem.empty() && !httplib::tls::set_client_cert_pem(ctx, o.certPem.c_str(), o.keyPem.c_str(), o.keyPassword.empty() ? nullptr : o.keyPassword.c_str())) {
-			ERR_clear_error();
-			throw ValueError(fn + ": the client certificate and key are not usable (a PEM certificate, and its private key; give the password of an encrypted key)", l, c);
-		}
-		if (o.minTls)
-			SSL_CTX_set_min_proto_version(static_cast<SSL_CTX *>(ctx), (int)o.minTls);
-		if (o.maxTls)
-			SSL_CTX_set_max_proto_version(static_cast<SSL_CTX *>(ctx), (int)o.maxTls);
-	}
-	if (st && isFn(st->onLog))
-		cli->set_logger([st](const httplib::Request &req, const httplib::Response &res) {
-			bool ok;
-			callY(st->onLog, {Value::String(req.method), Value::String(req.path), Value::Int(res.status)}, ok, "the client log function");
-		});
-	if (st && isFn(st->onError))
-		cli->set_error_logger([st](const httplib::Error &err, const httplib::Request *req) {
-			bool ok;
-			callY(st->onError, {Value::String(httplib::to_string(err)), Value::String(req ? req->path : "")}, ok, "the client error function");
-		});
-	return cli;
-}
+using clk = std::chrono::steady_clock;
 
 Class *responseClass = nullptr;
-static Value responseValue(const httplib::Response &r) {
+
+struct Cfg {
+	Hdrs headers;
+	std::string user, password, token, caPem, caFile, certPem, keyPem;
+	double timeout = 30, connectTimeout = -1;
+	size_t maxBody = 256u << 20;
+	bool follow = true, verify = true;
+	int maxRedirects = 5, family = 0, minTls = 0, maxTls = 0;
+};
+struct Result {
+	int status = 0;
+	std::string reason, body, version;
+	Hdrs headers;
+};
+struct ClientState {
+	std::string base, scheme, host, prefix;
+	int port = 80;
+	bool tls = false;
+	Cfg cfg;
+	std::unique_ptr<net::Conn> conn;
+	std::shared_ptr<net::TlsContext> tctx;
+	std::string tctxKey;
+	std::string connHost; // host:port the open connection goes to
+};
+using ClientP = std::shared_ptr<ClientState>;
+struct NetFail {
+	bool timeout;
+	std::string text;
+};
+static clk::time_point after(double s) { return s < 0 ? clk::time_point::max() : clk::now() + std::chrono::duration_cast<clk::duration>(std::chrono::duration<double>(s)); }
+
+static std::shared_ptr<net::TlsContext> tlsFor(ClientState &c) {
+	std::string key = std::to_string(c.cfg.verify) + "|" + c.cfg.caPem + "|" + c.cfg.caFile + "|" + c.cfg.certPem + "|" + std::to_string(c.cfg.minTls) + std::to_string(c.cfg.maxTls);
+	if (!c.tctx || key != c.tctxKey) {
+		std::string err;
+		c.tctx = net::make_client_ctx(c.cfg.verify, c.cfg.caPem, c.cfg.caFile, c.cfg.minTls, c.cfg.maxTls, c.cfg.certPem, c.cfg.keyPem, err);
+		if (!c.tctx)
+			throw NetFail{false, err};
+		c.tctxKey = key;
+	}
+	return c.tctx;
+}
+static void ensureConn(ClientState &c, const std::string &scheme, const std::string &host, int port, bool &reused) {
+	std::string key = scheme + "://" + host + ":" + std::to_string(port);
+	reused = false;
+	if (c.conn && c.connHost == key && c.conn->fd >= 0) {
+		reused = true;
+		return;
+	}
+	c.conn.reset();
+	std::string err;
+	bool to = false;
+	auto conn = net::connect_tcp(host, port, c.cfg.connectTimeout >= 0 ? c.cfg.connectTimeout : c.cfg.timeout, err, to, c.cfg.family);
+	if (!conn)
+		throw NetFail{to, err};
+	if (scheme == "https") {
+		auto ctx = tlsFor(c);
+		conn->deadline = after(c.cfg.timeout);
+		if (!net::tls_client(*conn, *ctx, host, c.cfg.verify)) {
+			bool t = conn->timed;
+			throw NetFail{t, "TLS to " + host + " failed: " + (t ? "timed out" : conn->why)};
+		}
+		conn->deadline = clk::time_point::max();
+	}
+	c.conn = std::move(conn);
+	c.connHost = key;
+}
+static std::string requestBytes(const ClientState &c, const std::string &method, const Url &u, const Hdrs &extra, const std::string &body, bool hasBody) {
+	std::string r = method + " " + u.path + " HTTP/1.1\r\n";
+	bool defPort = (u.scheme == "http" && u.port == 80) || (u.scheme == "https" && u.port == 443);
+	r += "Host: " + (u.ipv6 ? "[" + u.host + "]" : u.host) + (defPort ? "" : ":" + std::to_string(u.port)) + "\r\n";
+	auto has = [&](const char *n) { return extra.find(n) || c.cfg.headers.find(n); };
+	if (!has("user-agent"))
+		r += "User-Agent: y--http\r\n";
+	if (!has("accept"))
+		r += "Accept: */*\r\n";
+#ifdef YHTTP_ZLIB
+	if (!has("accept-encoding"))
+		r += "Accept-Encoding: gzip\r\n";
+#endif
+	if (!c.cfg.token.empty() && !has("authorization"))
+		r += "Authorization: Bearer " + c.cfg.token + "\r\n";
+	else if (!c.cfg.user.empty() && !has("authorization"))
+		r += "Authorization: Basic " + base64(c.cfg.user + ":" + c.cfg.password) + "\r\n";
+	for (const auto &kv : c.cfg.headers.v)
+		if (!extra.find(lowerStr(kv.first)))
+			r += kv.first + ": " + kv.second + "\r\n";
+	for (const auto &kv : extra.v)
+		r += kv.first + ": " + kv.second + "\r\n";
+	if (hasBody || method == "POST" || method == "PUT" || method == "PATCH")
+		r += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+	r += "\r\n";
+	return r;
+}
+// one exchange on the open connection. `keepOpen` says whether the connection can be used again.
+static Result exchange(ClientState &c, const std::string &method, const Url &u, const Hdrs &extra, const std::string &body, bool &keepOpen) {
+	std::string head = requestBytes(c, method, u, extra, body, !body.empty());
+	net::Conn &cn = *c.conn;
+	cn.idle = c.cfg.timeout < 0 ? -1 : c.cfg.timeout;
+	cn.deadline = after(c.cfg.timeout);
+	cn.timed = false;
+	std::string out = head;
+	out += body;
+	if (!cn.write_all(out.data(), out.size()))
+		throw NetFail{cn.timed, cn.timed ? "the request timed out" : "cannot send the request: " + (cn.why.empty() ? "connection closed" : cn.why)};
+	ParkStream st{&cn};
+	beast::flat_buffer buf;
+	http::response_parser<http::string_body> p;
+	p.body_limit((std::uint64_t)c.cfg.maxBody);
+	p.header_limit(1u << 16);
+	if (method == "HEAD")
+		p.skip(true);
+	bec ec;
+	http::read(st, buf, p, ec);
+	if (ec) {
+		bool t = ec == beast::error::timeout;
+		throw NetFail{t, t ? "the response timed out" : ec == http::error::end_of_stream || ec == boost::asio::error::eof ? "the connection closed before the answer (end of stream)" : "bad response: " + ec.message()};
+	}
+	auto &m = p.get();
+	Result r;
+	r.status = (int)m.result_int();
+	r.reason = std::string(m.reason());
+	r.version = m.version() == 11 ? "HTTP/1.1" : "HTTP/1.0";
+	for (const auto &f : m)
+		r.headers.add(std::string(f.name_string()), std::string(f.value()));
+	r.body = std::move(m.body());
+	keepOpen = m.keep_alive() && !p.need_eof();
+	if (lowerStr(r.headers.get("content-encoding")) == "gzip") {
+		bool ok;
+		std::string d = gunzip(r.body, ok);
+		if (ok) {
+			r.body = d;
+			r.headers.v.erase(std::remove_if(r.headers.v.begin(), r.headers.v.end(), [](const std::pair<std::string, std::string> &kv) { auto l = lowerStr(kv.first); return l == "content-encoding" || l == "content-length"; }), r.headers.v.end());
+		}
+	}
+	cn.deadline = clk::time_point::max();
+	return r;
+}
+static std::string resolveLocation(const Url &from, const std::string &loc) {
+	if (loc.find("://") != std::string::npos)
+		return loc;
+	std::string base = from.scheme + "://" + (from.ipv6 ? "[" + from.host + "]" : from.host) + ((from.scheme == "http" && from.port == 80) || (from.scheme == "https" && from.port == 443) ? "" : ":" + std::to_string(from.port));
+	if (!loc.empty() && loc[0] == '/')
+		return base + loc;
+	std::string dir = from.path.substr(0, from.path.find('?'));
+	dir = dir.substr(0, dir.rfind('/') + 1);
+	return base + dir + loc;
+}
+static Result perform(ClientState &c, std::string method, const std::string &url, Hdrs extra, std::string body, int l, int ln, bool &keepOpenOut) {
+	(void)l;
+	(void)ln;
+	std::string cur = url;
+	for (int hop = 0;; hop++) {
+		Url u;
+		if (!parseUrl(cur, u) || (u.scheme != "http" && u.scheme != "https"))
+			throw ValueError("Http: '" + cur + "' is not an http or https url", 0, 0);
+		for (const auto &kv : extra.v)
+			if (!validHeaderName(kv.first) || !validHeaderValue(kv.second))
+				throw ValueError("Http: the header '" + kv.first + "' has a bad name or a value with a line break", 0, 0);
+		Result r;
+		bool keep = false;
+		for (int attempt = 0;; attempt++) {
+			bool reused = false;
+			ensureConn(c, u.scheme, u.host, u.port, reused);
+			try {
+				r = exchange(c, method, u, extra, body, keep);
+				break;
+			} catch (const NetFail &f) {
+				c.conn.reset();
+				if (reused && attempt == 0 && !f.timeout && (method == "GET" || method == "HEAD" || method == "OPTIONS" || method == "DELETE" || method == "PUT")) // a kept connection the server had closed
+					continue;
+				throw;
+			}
+		}
+		keepOpenOut = keep;
+		if (!keep)
+			c.conn.reset();
+		if (c.cfg.follow && hop < c.cfg.maxRedirects && (r.status == 301 || r.status == 302 || r.status == 303 || r.status == 307 || r.status == 308) && r.headers.find("location")) {
+			std::string next = resolveLocation(u, r.headers.get("location"));
+			Url nu;
+			if (!parseUrl(next, nu) || (nu.scheme != "http" && nu.scheme != "https"))
+				return r;
+			if (r.status == 303 || ((r.status == 301 || r.status == 302) && method == "POST")) {
+				method = method == "HEAD" ? "HEAD" : "GET";
+				body.clear();
+				extra.v.erase(std::remove_if(extra.v.begin(), extra.v.end(), [](const std::pair<std::string, std::string> &kv) { auto l = lowerStr(kv.first); return l == "content-type" || l == "content-length"; }), extra.v.end());
+			}
+			if (nu.host != u.host || nu.port != u.port || nu.scheme != u.scheme) { // another place: the credentials stay here
+				extra.v.erase(std::remove_if(extra.v.begin(), extra.v.end(), [](const std::pair<std::string, std::string> &kv) { auto l = lowerStr(kv.first); return l == "authorization" || l == "cookie"; }), extra.v.end());
+				if (u.scheme == "https" && nu.scheme == "http")
+					return r; // never downgrade to plain text
+			}
+			cur = next;
+			continue;
+		}
+		return r;
+	}
+}
+
+// ---- values
+static Value responseValue(const Result &r) {
 	Value v = responseClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
 	f["status"] = Value::Int(r.status);
 	f["ok"] = Value::Bool(r.status >= 200 && r.status < 300);
 	f["reason"] = Value::String(r.reason);
 	f["body"] = Value::String(r.body);
+	f["text"] = Value::String(r.body);
 	f["headers"] = headersDict(r.headers);
-	f["trailers"] = headersDict(r.trailers);
-	f["location"] = Value::String(r.location);
+	f["trailers"] = Value::Dict(ValueMap());
+	f["location"] = Value::String(r.headers.get("location"));
 	f["version"] = Value::String(r.version);
 	return v;
 }
-// elapsed: how long the request ran. A failed read after most of the timeout is a timeout; an early one is a connection that broke
-[[noreturn]] static void failRequest(Args &a, const std::string &fn, httplib::Error err, const std::string &base, double timeout, double elapsed = -1) {
-	std::string why = httplib::to_string(err);
-	if (err == httplib::Error::ConnectionTimeout || err == httplib::Error::Timeout || (err == httplib::Error::Read && elapsed >= timeout * 0.8))
-		throw TimeoutError(fn + ": no answer from " + base + " within " + secondsText(timeout) + " s (" + why + ")", a.line, a.col);
-	if (err == httplib::Error::Canceled)
-		throw IOError(fn + ": the request was cancelled (a progress function said stop, or failed)", a.line, a.col);
-	throw IOError(fn + ": request to " + base + " failed: " + why + (err == httplib::Error::SSLServerVerification || err == httplib::Error::SSLConnection || err == httplib::Error::SSLServerHostnameVerification ? " (the server's certificate was not accepted; see set_ca_pem, set_ca_file and set_verify)" : ""), a.line, a.col);
+static std::string withQuery(const std::string &path, const Value *q, const std::string &fn, int l, int c) {
+	if (!q || q->type != ValueType::DICT)
+		return path;
+	std::string out;
+	for (const auto &kv : pairsOf(*q, fn, l, c))
+		out += std::string(out.empty() ? "" : "&") + urlEncode(kv.first) + "=" + urlEncode(kv.second);
+	return out.empty() ? path : path + (path.find('?') == std::string::npos ? "?" : "&") + out;
 }
-static httplib::Headers headersArg(Args &a, size_t i, const std::string &fn) {
-	httplib::Headers h;
-	if (a.has(i))
-		for (const auto &kv : pairsOf(a.v(i), fn + ": headers", a.line, a.col))
-			h.emplace(kv.first, kv.second);
+static Hdrs headersOf(const Value *v, const std::string &fn, int l, int c) {
+	Hdrs h;
+	if (v && v->type == ValueType::DICT)
+		for (const auto &kv : pairsOf(*v, fn, l, c))
+			h.add(kv.first, kv.second);
 	return h;
 }
-static std::string pathOf(Args &a, ClientState *s, const std::string &path, const std::string &fn, size_t params) {
+[[noreturn]] static void fail(const NetFail &f, const std::string &fn, int l, int c) {
+	if (f.timeout)
+		throw TimeoutError(fn + ": " + f.text, l, c);
+	throw IOError(fn + ": " + f.text, l, c);
+}
+static Value run(ClientState &cs, const std::string &fn, const std::string &method, const std::string &url, Hdrs h, std::string body, Args &a) {
+	for (const auto &kv : h.v)
+		if (!validHeaderName(kv.first) || !validHeaderValue(kv.second))
+			throw ValueError(fn + ": the header '" + kv.first + "' has a bad name or a value with a line break", a.line, a.col);
+	Result r;
+	bool keepOpen;
+	try {
+		r = perform(cs, method, url, std::move(h), std::move(body), a.line, a.col, keepOpen);
+	} catch (const NetFail &f) {
+		fail(f, fn, a.line, a.col);
+	}
+	return responseValue(r);
+}
+static std::string fullUrl(const ClientState &c, const std::string &path, const std::string &fn, int l, int cc) {
+	if (path.find("://") != std::string::npos)
+		return path;
 	if (path.empty() || path[0] != '/')
-		throw ValueError(fn + ": the path must start with \"/\", got '" + path + "'", a.line, a.col);
-	std::string out = s->prefix + path;
-	if (params != (size_t)-1 && a.has(params)) {
-		std::string q;
-		for (const auto &kv : pairsOf(a.v(params), fn + ": params", a.line, a.col))
-			q += std::string(q.empty() ? "" : "&") + httplib::encode_uri_component(kv.first) + "=" + httplib::encode_uri_component(kv.second);
-		if (!q.empty())
-			out += std::string(out.find('?') == std::string::npos ? "?" : "&") + q;
+		throw ValueError(fn + ": the path starts with \"/\" (got '" + path + "')", l, cc);
+	return c.base + c.prefix + path;
+}
+static void setBase(ClientState &c, const std::string &url, const std::string &fn, int l, int cc) {
+	Url u;
+	if (!parseUrl(url, u) || (u.scheme != "http" && u.scheme != "https"))
+		throw ValueError(fn + ": '" + url + "' is not an http or https url", l, cc);
+	c.scheme = u.scheme;
+	c.host = u.host;
+	c.port = u.port;
+	c.tls = u.scheme == "https";
+	bool defPort = (u.scheme == "http" && u.port == 80) || (u.scheme == "https" && u.port == 443);
+	c.base = u.scheme + "://" + (u.ipv6 ? "[" + u.host + "]" : u.host) + (defPort ? "" : ":" + std::to_string(u.port));
+	c.prefix = u.path == "/" ? "" : u.path;
+	while (!c.prefix.empty() && c.prefix.back() == '/')
+		c.prefix.pop_back();
+	if (!u.user.empty()) {
+		c.cfg.user = u.user;
+		c.cfg.password = u.password;
 	}
-	return out;
 }
 
-struct Call {
-	std::string method, path, body, type, saveTo;
-	bool hasBody = false;
-	httplib::Headers headers;
-	const httplib::UploadFormDataItems *form = nullptr;
-	Value producer; // upload
-};
-static httplib::DownloadProgress downloadProgress(ClientState *s) {
-	if (!isFn(s->onDownload))
-		return nullptr;
-	return [s](size_t done, size_t total) {
-		bool ok;
-		Value v = callY(s->onDownload, {Value::Int((long long)done), Value::Int((long long)total)}, ok, "the download progress function");
-		return ok && !(v.type == ValueType::BOOL && !v.asBool());
-	};
-}
-static httplib::UploadProgress uploadProgress(ClientState *s) {
-	if (!isFn(s->onUpload))
-		return nullptr;
-	return [s](size_t done, size_t total) {
-		bool ok;
-		Value v = callY(s->onUpload, {Value::Int((long long)done), Value::Int((long long)total)}, ok, "the upload progress function");
-		return ok && !(v.type == ValueType::BOOL && !v.asBool());
-	};
-}
-// one request; raises IOError (no connection, TLS failure) or TimeoutError
-static Value perform(Args &a, const std::string &fn, ClientState *s, Call c) {
-	if (!c.type.empty())
-		c.headers.emplace("Content-Type", c.type);
-	else if (c.hasBody && !isFn(c.producer))
-		c.headers.emplace("Content-Type", "text/plain; charset=utf-8");
-	struct Out {
-		httplib::Error err = httplib::Error::Success;
-		httplib::Response res;
-		bool got = false, fileError = false;
-	};
-	httplib::Client &cli = *s->cli;
-	auto started = std::chrono::steady_clock::now();
-	Out out = blocking([&]() {
-		Out r;
-		httplib::Result res;
-		if (c.form)
-			res = cli.Post(c.path, c.headers, *c.form, uploadProgress(s));
-		else if (isFn(c.producer)) {
-			Value fnv = c.producer;
-			httplib::ContentProviderWithoutLength provider = [fnv](size_t, httplib::DataSink &sink) {
-				bool ok;
-				Value v = callY(fnv, {}, ok, "the upload function");
-				if (!ok)
-					return false;
-				if (v.type == ValueType::NONE) {
-					sink.done();
-					return true;
-				}
-				std::string d;
-				if (v.type == ValueType::STRING)
-					d = v.asString();
-				else if (v.type == ValueType::LIST) {
-					try { d = bytesOf(v, "the upload function", 0, 0); } catch (const LangError &) { return false; }
-				} else
-					return false;
-				if (d.empty()) {
-					sink.done();
-					return true;
-				}
-				return sink.write(d.data(), d.size());
-			};
-			if (c.method == "PUT")
-				res = cli.Put(c.path, c.headers, provider, c.type, uploadProgress(s));
-			else if (c.method == "PATCH")
-				res = cli.Patch(c.path, c.headers, provider, c.type, uploadProgress(s));
-			else
-				res = cli.Post(c.path, c.headers, provider, c.type, uploadProgress(s));
-		} else {
-			httplib::Request req;
-			req.method = c.method;
-			req.path = c.path;
-			req.headers = c.headers;
-			req.body = c.body;
-			req.download_progress = downloadProgress(s);
-			req.upload_progress = uploadProgress(s);
-			std::ofstream file;
-			if (!c.saveTo.empty()) {
-				file.open(c.saveTo, std::ios::binary);
-				if (!file) {
-					r.fileError = true;
-					return r;
-				}
-				req.content_receiver = [&file](const char *d, size_t n, size_t, size_t) { return (bool)file.write(d, (std::streamsize)n); };
-			}
-			res = cli.send(req);
-		}
-		r.err = res.error();
-		if (res) {
-			r.res = *res;
-			r.got = true;
-		}
-		return r;
-	});
-	if (out.fileError)
-		throw IOError(fn + ": cannot write '" + c.saveTo + "'", a.line, a.col);
-	if (!out.got)
-		failRequest(a, fn, out.err, s->base, s->cfg.readT, std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
-	return responseValue(out.res);
-}
-
-// ------------------------------------------------------------------------------------------- streams
+// ---- streams: the body piece by piece
 struct StreamState {
-	std::unique_ptr<httplib::Client> owned;
-	httplib::ClientImpl::StreamHandle handle;
-	std::string base, pending, path, lastId, method, body, type; // pending: bytes read but not yet given out (server-sent events)
-	httplib::Headers headers;
+	ClientState cs; // its own connection
+	ParkStream st{nullptr};
+	beast::flat_buffer buf;
+	http::response_parser<http::buffer_body> p;
+	bool ended = false, started = false;
+	std::string pending; // events: text not yet a whole event
+	Result head;
 	double timeout = 30;
-	bool ended = false, reconnect = false;
-	int retryMs = 3000;
 };
-static bool openStream(StreamState *s) {
-	httplib::Headers h = s->headers;
-	if (!s->lastId.empty())
-		h.emplace("Last-Event-ID", s->lastId);
-	s->handle = blocking([&] { return s->owned->open_stream(s->method, s->path, {}, h, s->body, s->type); });
-	s->ended = false;
-	return s->handle.is_valid();
-}
-// up to n more bytes; "" at the end of the body
-static std::string readSome(Args &a, StreamState *s, size_t n, const std::string &fn) {
-	if (s->ended)
-		return "";
-	std::string buf(n, '\0');
-	auto began = std::chrono::steady_clock::now();
-	ssize_t got = blocking([&] { return s->handle.read(&buf[0], n); });
-	if (got < 0 || s->handle.has_read_error()) {
-		httplib::Error e = s->handle.get_read_error();
-		if (e == httplib::Error::Timeout || e == httplib::Error::ConnectionTimeout || (e == httplib::Error::Read && std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() >= s->timeout * 0.8))
-			throw TimeoutError(fn + ": nothing arrived from " + s->base + " within " + secondsText(s->timeout) + " s", a.line, a.col);
-		throw IOError(fn + ": the stream from " + s->base + " broke: " + httplib::to_string(e), a.line, a.col);
+using StreamP = std::shared_ptr<StreamState>;
+static StreamP openStream(ClientP &cp, const std::string &fn, const std::string &url, const Hdrs &h, Args &a) {
+	auto s = std::make_shared<StreamState>();
+	s->cs.cfg = cp->cfg;
+	s->cs.base = cp->base;
+	s->timeout = cp->cfg.timeout;
+	Url u;
+	if (!parseUrl(url, u))
+		throw ValueError(fn + ": bad url", a.line, a.col);
+	try {
+		bool reused;
+		ensureConn(s->cs, u.scheme, u.host, u.port, reused);
+		std::string head = requestBytes(s->cs, "GET", u, h, "", false);
+		net::Conn &cn = *s->cs.conn;
+		cn.idle = s->timeout;
+		cn.deadline = after(s->timeout);
+		if (!cn.write_all(head.data(), head.size()))
+			throw NetFail{cn.timed, "cannot send the request"};
+		s->st.c = &cn;
+		s->p.body_limit(boost::none);
+		bec ec;
+		http::read_header(s->st, s->buf, s->p, ec);
+		if (ec)
+			throw NetFail{ec == beast::error::timeout, "bad or no response: " + ec.message()};
+		cn.deadline = clk::time_point::max();
+		auto &m = s->p.get();
+		s->head.status = (int)m.result_int();
+		s->head.reason = std::string(m.reason());
+		s->head.version = m.version() == 11 ? "HTTP/1.1" : "HTTP/1.0";
+		for (const auto &f : m)
+			s->head.headers.add(std::string(f.name_string()), std::string(f.value()));
+		s->ended = s->p.is_done();
+	} catch (const NetFail &f) {
+		fail(f, fn, a.line, a.col);
 	}
-	if (got == 0)
-		s->ended = true;
-	buf.resize((size_t)got);
-	return buf;
+	return s;
+}
+// up to `max` bytes; "" at the end of the body
+static std::string readPiece(StreamState &s, size_t max, const std::string &fn, int l, int c) {
+	if (s.ended)
+		return "";
+	char tmp[16384];
+	if (max > sizeof tmp)
+		max = sizeof tmp;
+	s.p.get().body().data = tmp;
+	s.p.get().body().size = max;
+	bec ec;
+	s.cs.conn->deadline = after(s.timeout);
+	size_t n = http::read_some(s.st, s.buf, s.p, ec);
+	(void)n;
+	size_t got = max - s.p.get().body().size;
+	if (ec == http::error::need_buffer)
+		ec = {};
+	if (ec == http::error::end_of_stream || ec == boost::asio::error::eof) {
+		s.ended = true;
+		ec = {};
+	}
+	if (ec)
+		fail(NetFail{ec == beast::error::timeout, ec == beast::error::timeout ? "timed out waiting for the next piece" : ec.message()}, fn, l, c);
+	if (s.p.is_done())
+		s.ended = true;
+	return std::string(tmp, got);
 }
 
 void registerClient(Module &m) {
-	Class &R = m.cls("Response", "The answer to a request. Fields: status (int, compare with Status.OK and the others), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case; a repeated header is joined with \", \"), trailers (dict), location (the redirect target, \"\"), version (\"HTTP/1.1\").");
+	Class &R = m.cls("Response", "What a client call returns. Fields: status (int), ok (status 200 to 299), reason, body and text (the body as str), headers (dict, lower-case names), location, version. A 404 or 500 is a normal Response; a failed connection raises IOError or TimeoutError.");
 	responseClass = &R;
-	R.method("bytes", {}, "list[int]", "The body as bytes, for content that is not text.", [](Args &a) { return bytesValue(a.self()->fields["body"].asString()); });
+	R.property("status", "int", "The status code.", true);
+	R.property("ok", "bool", "True for a status from 200 to 299.", true);
+	R.property("reason", "str", "The reason phrase.", true);
+	R.property("body", "str", "The body as text.", true);
+	R.property("text", "str", "The body as text (same as body).", true);
+	R.property("location", "str", "The Location header (\"\" when there is none).", true);
+	R.property("version", "str", "HTTP/1.1 or HTTP/1.0.", true);
 	R.method("header", {{"name", "str"}, {"fallback?", "str"}}, "str", "One header, by name in any case; fallback (default \"\") when it is absent.", [](Args &a) {
 		auto &items = static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items;
 		auto it = items.find(Value::String(lowerStr(a.s(0))));
 		return it != items.end() ? it->second : Value::String(a.has(1) ? a.s(1) : "");
 	});
-	R.method("has_header", {{"name", "str"}}, "bool", "True when the answer has this header (name in any case).", [](Args &a) {
-		auto &items = static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items;
-		return Value::Bool(items.count(Value::String(lowerStr(a.s(0)))) > 0);
+	R.method("has_header", {{"name", "str"}}, "bool", "True when the answer has this header.", [](Args &a) {
+		return Value::Bool(static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items.count(Value::String(lowerStr(a.s(0)))) > 0);
+	});
+	R.method("bytes", {}, "bytes", "The body as bytes.", [](Args &a) { return bytesOrStr(a.self()->fields["body"].asString()); });
+	R.method("json", {}, "any", "The body parsed as JSON (a ParseError or ValueError for text that is not JSON).", [](Args &a) { return jsonParse(a.self()->fields["body"].asString(), a.line, a.col); });
+	R.method("raise_for_status", {}, "None", "Raise IOError when the status is 400 or more.", [](Args &a) {
+		long long st = a.self()->fields["status"].asInt();
+		if (st >= 400)
+			throw IOError("HTTP " + std::to_string(st) + " " + reasonOf((int)st), a.line, a.col);
+		return Value::None();
 	});
 
-	Class &C = m.cls("Client", "A connection to one server that stays open between requests: Client(\"https://example.org\"), then client.get(\"/items\"). Settings are made with the set_ methods before or between requests. A failed request raises IOError, or TimeoutError when no answer comes in time; a status such as 404 or 500 is a normal Response. Verb methods: get, head, options (path, params?, headers?) and post, put, patch, remove (path, body?, content_type?, headers?, params?); params is a dict added to the path as a query; remove is DELETE.");
-	C.resource([](void *p) {
-		auto *s = static_cast<ClientState *>(p);
-		httplib::Client *raw = s->cli.release();
-		delete s; // the y-- values it holds are released here, on the program's thread
-		blocking([raw] { delete raw; return 0; }); // closing the connection talks to the server, which may need the program
-	});
-	C.ctor({{"base_url", "str"}}, "base_url is \"http://host\", \"https://host:port\" or with a path prefix \"https://host/api\" that is put before every path. TLS certificates are checked unless set_verify(false).", [](Args &a) -> void * {
-		std::string u = a.s(0);
-		bool secure = u.compare(0, 8, "https://") == 0;
-		if (!secure && u.compare(0, 7, "http://") != 0)
-			throw ValueError("Http.Client: the url must start with http:// or https://, got '" + u + "'", a.line, a.col);
-		size_t scheme = u.find("://"), slash = u.find_first_of("/?#", scheme + 3);
-		std::string base = u.substr(0, slash), rest = slash == std::string::npos ? "" : u.substr(slash);
-		if (base.size() == scheme + 3)
-			throw ValueError("Http.Client: the url has no host: '" + u + "'", a.line, a.col);
-		if (rest.find_first_of("?#") != std::string::npos)
-			throw ValueError("Http.Client: the base url takes no query or fragment; pass them with each request: '" + u + "'", a.line, a.col);
-		while (!rest.empty() && rest.back() == '/')
-			rest.pop_back();
-		std::unique_ptr<ClientState> s(new ClientState);
-		s->base = base;
-		s->prefix = rest;
-		s->tls = secure;
-		s->cli = buildClient(base, s->cfg, s.get(), "Http.Client", a.line, a.col);
-		s->host = s->cli->host();
-		return s.release();
-	});
-
-	auto self = [](Args &a) { return a.handle<ClientState>(); };
-	// a setter: change the settings, then make the connection object anew (the next request connects again)
-	auto setter = [&C, self](const char *name, std::vector<Param> params, const char *doc, std::function<void(ClientState &, Args &)> f) {
-		std::string fn = std::string("Http.Client.") + name;
-		C.method(name, params, "None", doc, [self, f, fn](Args &a) {
-			ClientState *s = self(a);
-			Cfg keep = s->cfg;
-			f(*s, a);
-			try {
-				s->cli = buildClient(s->base, s->cfg, s, fn, a.line, a.col);
-			} catch (...) {
-				s->cfg = keep;
-				throw;
-			}
-			return Value::None();
-		});
-	};
-	auto positive = [](Args &a, size_t i, const char *fn) {
-		if (a.f(i) <= 0)
-			throw ValueError(std::string("Http.Client.") + fn + ": the seconds must be greater than 0", a.line, a.col);
-	};
-	setter("set_timeout", {{"seconds", "float"}}, "Seconds to wait for connecting, for reading and for writing (each step; default 30).", [positive](ClientState &s, Args &a) {
-		positive(a, 0, "set_timeout");
-		s.cfg.connectT = s.cfg.readT = s.cfg.writeT = a.f(0);
-	});
-	setter("set_connection_timeout", {{"seconds", "float"}}, "Seconds to wait for the connection to be made.", [positive](ClientState &s, Args &a) { positive(a, 0, "set_connection_timeout"); s.cfg.connectT = a.f(0); });
-	setter("set_read_timeout", {{"seconds", "float"}}, "Seconds to wait for data from the server.", [positive](ClientState &s, Args &a) { positive(a, 0, "set_read_timeout"); s.cfg.readT = a.f(0); });
-	setter("set_write_timeout", {{"seconds", "float"}}, "Seconds to wait to send data.", [positive](ClientState &s, Args &a) { positive(a, 0, "set_write_timeout"); s.cfg.writeT = a.f(0); });
-	setter("set_max_time", {{"seconds", "float"}}, "Seconds a whole request may take, redirects and slow reading included (0: no limit).", [](ClientState &s, Args &a) {
-		if (a.f(0) < 0)
-			throw ValueError("Http.Client.set_max_time: the seconds must not be negative", a.line, a.col);
-		s.cfg.maxTime = a.f(0);
-	});
-	setter("set_default_headers", {{"headers", "dict"}}, "Headers sent with every request.", [](ClientState &s, Args &a) {
-		s.cfg.headers.clear();
-		for (const auto &kv : pairsOf(a.v(0), "Http.Client.set_default_headers", a.line, a.col))
-			s.cfg.headers.emplace(kv.first, kv.second);
-	});
-	setter("set_follow_redirects", {{"on", "bool"}}, "Follow redirects (default true).", [](ClientState &s, Args &a) { s.cfg.follow = a.b(0); });
-	setter("set_verify", {{"on", "bool"}}, "Check the server's certificate (default true). Switching it off makes the connection open to impersonation.", [](ClientState &s, Args &a) { s.cfg.verify = a.b(0); });
-	setter("set_verify_hostname", {{"on", "bool"}}, "Check that the certificate belongs to the host name (default true).", [](ClientState &s, Args &a) { s.cfg.verifyHost = a.b(0); });
-	setter("set_ca_pem", {{"pem", "str"}}, "Trust the certificate authorities in this PEM text (a private authority; see the Crypto library).", [](ClientState &s, Args &a) {
-		X509_STORE *st = storeFromPem(a.s(0));
-		if (!st)
-			throw ValueError("Http.Client.set_ca_pem: the text holds no certificate in PEM form", a.line, a.col);
-		X509_STORE_free(st);
-		s.cfg.caPem = a.s(0);
-	});
-	setter("set_ca_file", {{"file", "str"}, {"folder?", "str"}}, "Trust the authorities in a PEM file and/or in a folder of hashed certificates.", [](ClientState &s, Args &a) {
-		s.cfg.caFile = a.s(0);
-		s.cfg.caDir = a.has(1) ? a.s(1) : "";
-	});
-	setter("set_certificate", {{"cert_pem", "str"}, {"key_pem", "str"}, {"key_password?", "str"}}, "The client's own certificate and private key as PEM text, for a server that asks for one (mutual TLS). https only.", [](ClientState &s, Args &a) {
-		s.cfg.certPem = a.s(0);
-		s.cfg.keyPem = a.s(1);
-		s.cfg.keyPassword = a.has(2) ? a.s(2) : "";
-	});
-	setter("set_tls_versions", {{"lowest", "TlsVersion"}, {"highest?", "TlsVersion"}}, "Allow only TLS versions from lowest to highest (default: 1.2 and up). https only.", [](ClientState &s, Args &a) {
-		s.cfg.minTls = a.i(0);
-		s.cfg.maxTls = a.has(1) ? a.i(1) : 0;
-		if (s.cfg.maxTls && s.cfg.maxTls < s.cfg.minTls)
-			throw ValueError("Http.Client.set_tls_versions: highest is lower than lowest", a.line, a.col);
-	});
-	setter("set_basic_auth", {{"user", "str"}, {"password", "str"}}, "Send HTTP basic authentication with every request.", [](ClientState &s, Args &a) { s.cfg.user = a.s(0); s.cfg.password = a.s(1); s.cfg.digest = false; });
-	setter("set_digest_auth", {{"user", "str"}, {"password", "str"}}, "Answer a server's digest authentication.", [](ClientState &s, Args &a) { s.cfg.user = a.s(0); s.cfg.password = a.s(1); s.cfg.digest = true; });
-	setter("set_bearer_token", {{"token", "str"}}, "Send \"Authorization: Bearer token\" with every request.", [](ClientState &s, Args &a) { s.cfg.token = a.s(0); });
-	setter("set_proxy", {{"host", "str"}, {"port", "int"}}, "Send requests through an HTTP proxy.", [](ClientState &s, Args &a) {
-		if (a.i(1) < 1 || a.i(1) > 65535)
-			throw ValueError("Http.Client.set_proxy: port must be from 1 to 65535", a.line, a.col);
-		s.cfg.proxyHost = a.s(0);
-		s.cfg.proxyPort = (int)a.i(1);
-	});
-	setter("set_proxy_basic_auth", {{"user", "str"}, {"password", "str"}}, "Basic authentication for the proxy.", [](ClientState &s, Args &a) { s.cfg.proxyUser = a.s(0); s.cfg.proxyPassword = a.s(1); s.cfg.proxyDigest = false; });
-	setter("set_proxy_digest_auth", {{"user", "str"}, {"password", "str"}}, "Digest authentication for the proxy.", [](ClientState &s, Args &a) { s.cfg.proxyUser = a.s(0); s.cfg.proxyPassword = a.s(1); s.cfg.proxyDigest = true; });
-	setter("set_proxy_bearer_token", {{"token", "str"}}, "Bearer token for the proxy.", [](ClientState &s, Args &a) { s.cfg.proxyToken = a.s(0); });
-	setter("set_compress", {{"on", "bool"}}, "Compress the bodies that are sent (gzip; default false).", [](ClientState &s, Args &a) { s.cfg.compress = a.b(0); });
-	setter("set_decompress", {{"on", "bool"}}, "Unpack compressed answers (default true; false gives the body as it came, see headers[\"content-encoding\"]).", [](ClientState &s, Args &a) { s.cfg.decompress = a.b(0); });
-	setter("set_keep_alive", {{"on", "bool"}}, "Keep the connection open between requests (default true).", [](ClientState &s, Args &a) { s.cfg.keepAlive = a.b(0); });
-	setter("set_no_delay", {{"on", "bool"}}, "Send small pieces at once (TCP_NODELAY).", [](ClientState &s, Args &a) { s.cfg.noDelay = a.b(0); });
-	setter("set_path_encode", {{"on", "bool"}}, "Percent-encode characters of the path that need it (default true).", [](ClientState &s, Args &a) { s.cfg.pathEncode = a.b(0); });
-	setter("set_url_encode", {{"on", "bool"}}, "Percent-encode the query part (default true).", [](ClientState &s, Args &a) { s.cfg.urlEncode = a.b(0); });
-	setter("set_max_body", {{"bytes", "int"}}, "The largest answer body accepted, in bytes.", [](ClientState &s, Args &a) {
-		if (a.i(0) < 0)
-			throw ValueError("Http.Client.set_max_body: bytes must not be negative", a.line, a.col);
-		s.cfg.maxBody = a.i(0);
-	});
-	setter("set_family", {{"family", "Family"}}, "Connect with IPv4, IPv6, or either (default).", [](ClientState &s, Args &a) { s.cfg.family = a.i(0); });
-	setter("set_interface", {{"name", "str"}}, "Send from this local network interface (for example \"eth0\").", [](ClientState &s, Args &a) { s.cfg.iface = a.s(0); });
-	setter("set_host_map", {{"hosts", "dict"}}, "Use these addresses for host names instead of asking DNS: {\"example.org\": \"127.0.0.1\"}.", [](ClientState &s, Args &a) {
-		s.cfg.hostMap.clear();
-		for (const auto &kv : pairsOf(a.v(0), "Http.Client.set_host_map", a.line, a.col))
-			s.cfg.hostMap[kv.first] = kv.second;
-	});
-
-	// callbacks run on the program's thread
-	auto callback = [&C, self](const char *name, const char *doc, Value ClientState::*field) {
-		C.method(name, {{"handler", "function | None"}}, "None", doc, [self, field](Args &a) {
-			ClientState *s = self(a);
-			s->*field = a.v(0);
-			s->cli = buildClient(s->base, s->cfg, s, "Http.Client", a.line, a.col);
-			return Value::None();
-		});
-	};
-	callback("on_download_progress", "Call handler(done, total) while an answer arrives (total is 0 when unknown). Return false to cancel the request. None removes it.", &ClientState::onDownload);
-	callback("on_upload_progress", "Call handler(done, total) while a body is sent. Return false to cancel the request. None removes it.", &ClientState::onUpload);
-	callback("on_log", "Call handler(method, path, status) after every answer, for a log. None removes it.", &ClientState::onLog);
-	callback("on_error", "Call handler(message, path) when a request fails. None removes it.", &ClientState::onError);
-
-	C.method("request", {{"method", "Method | str"}, {"path", "str"}, {"body?", "str | list[int]"}, {"content_type?", "str"}, {"headers?", "dict"}, {"params?", "dict"}}, "Response", "Send any request (Method.GET, or a str such as \"PROPFIND\").", [self](Args &a) {
-		Call c;
-		c.method = methodOf(a.v(0), "Http.Client.request", a.line, a.col);
-		c.path = pathOf(a, self(a), a.s(1), "Http.Client.request", 5);
-		if (a.has(2)) {
-			c.body = dataOf(a.v(2), "Http.Client.request", a.line, a.col);
-			c.hasBody = true;
+	// module functions for scripts: one request on a fresh connection
+	auto script = [&m](const char *name, const char *verb, bool body) {
+		std::vector<Param> ps{{"url", "str"}};
+		if (body) {
+			ps.push_back({"body", "str | bytes | list[int]"});
+			ps.push_back({"content_type?", "str"});
 		}
-		c.type = a.has(3) ? a.s(3) : "";
-		c.headers = headersArg(a, 4, "Http.Client.request");
-		return perform(a, "Http.Client.request", self(a), c);
-	});
-	for (const auto &verb : std::vector<std::pair<const char *, const char *>>{{"get", "GET"}, {"head", "HEAD"}, {"options", "OPTIONS"}}) {
-		std::string fn = std::string("Http.Client.") + verb.first, v = verb.second;
-		C.method(verb.first, {{"path", "str"}, {"params?", "dict"}, {"headers?", "dict"}}, "Response", v + " a path.", [self, fn, v](Args &a) {
-			Call c;
-			c.method = v;
-			c.path = pathOf(a, self(a), a.s(0), fn, 1);
-			c.headers = headersArg(a, 2, fn);
-			return perform(a, fn, self(a), c);
-		});
-	}
-	for (const auto &verb : std::vector<std::pair<const char *, const char *>>{{"post", "POST"}, {"put", "PUT"}, {"patch", "PATCH"}, {"remove", "DELETE"}}) {
-		std::string fn = std::string("Http.Client.") + verb.first, v = verb.second;
-		C.method(verb.first, {{"path", "str"}, {"body?", "str | list[int]"}, {"content_type?", "str"}, {"headers?", "dict"}, {"params?", "dict"}}, "Response", v + " a body to a path. content_type defaults to \"text/plain; charset=utf-8\" when there is a body; for JSON pass \"application/json\".", [self, fn, v](Args &a) {
-			Call c;
-			c.method = v;
-			c.path = pathOf(a, self(a), a.s(0), fn, 4);
-			if (a.has(1)) {
-				c.body = dataOf(a.v(1), fn, a.line, a.col);
-				c.hasBody = true;
+		ps.push_back({"headers?", "dict"});
+		std::string V = verb;
+		m.fn(name, ps, "Response", "One " + V + " request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.", [V, body](Args &a) {
+			ClientState cs;
+			cs.cfg.timeout = 30;
+			size_t hi = body ? 3 : 1;
+			Hdrs h = headersOf(a.has(hi) ? &a.v(hi) : nullptr, "Http." + V, a.line, a.col);
+			std::string payload;
+			if (body) {
+				payload = dataOf(a.v(1), "Http." + V, a.line, a.col);
+				if (!h.find("content-type"))
+					h.add("Content-Type", a.has(2) ? a.s(2) : "text/plain; charset=utf-8");
 			}
-			c.type = a.has(2) ? a.s(2) : "";
-			c.headers = headersArg(a, 3, fn);
-			return perform(a, fn, self(a), c);
+			return run(cs, "Http." + V, V, a.s(0), h, payload, a);
+		});
+	};
+	script("get", "GET", false);
+	script("head", "HEAD", false);
+	script("remove", "DELETE", false);
+	script("post", "POST", true);
+	script("put", "PUT", true);
+	script("patch", "PATCH", true);
+	m.fn("post_json", {{"url", "str"}, {"value", "json"}, {"headers?", "dict"}}, "Response", "POST a value as JSON (content type application/json).", [](Args &a) {
+		ClientState cs;
+		Hdrs h = headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.post_json", a.line, a.col);
+		h.set("Content-Type", "application/json");
+		return run(cs, "Http.post_json", "POST", a.s(0), h, jsonStringify(a.v(1), a.line, a.col), a);
+	});
+	m.fn("post_form", {{"url", "str"}, {"fields", "dict"}, {"headers?", "dict"}}, "Response", "POST a dict as an urlencoded form.", [](Args &a) {
+		ClientState cs;
+		Hdrs h = headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.post_form", a.line, a.col);
+		h.set("Content-Type", "application/x-www-form-urlencoded");
+		std::string body;
+		for (const auto &kv : pairsOf(a.v(1), "Http.post_form", a.line, a.col))
+			body += std::string(body.empty() ? "" : "&") + urlEncode(kv.first) + "=" + urlEncode(kv.second);
+		return run(cs, "Http.post_form", "POST", a.s(0), h, body, a);
+	});
+
+	Class &C = m.cls("Client", "A session with one server: Http.Client(\"https://example.org/api\"). The connection is kept between calls (keep-alive) and made again when the server closed it. Calls wait for the answer (the task parks, other tasks run). An https url checks the certificate and the host name unless set_verify(false).");
+	C.resource([](void *p) { delete static_cast<ClientP *>(p); });
+	C.ctor({{"url", "str"}}, "A client for a server; the path of the url is put before every path.", [](Args &a) -> void * {
+		auto c = std::make_shared<ClientState>();
+		setBase(*c, a.s(0), "Http.Client", a.line, a.col);
+		return new ClientP(c);
+	});
+	auto self = [](Args &a) { return *a.handle<ClientP>(); };
+	for (const char *verb : {"get", "head", "options"}) {
+		std::string V = upperStr(verb);
+		C.method(verb, {{"path", "str"}, {"query?", "dict"}, {"headers?", "dict"}}, "Response", V + " request. The query dict becomes ?a=b.", [self, V](Args &a) {
+			ClientP c = self(a);
+			std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client." + V, a.line, a.col), a.has(1) ? &a.v(1) : nullptr, "Http.Client." + V, a.line, a.col);
+			return run(*c, "Http.Client." + V, V, url, headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col), "", a);
 		});
 	}
-	C.method("post_form", {{"path", "str"}, {"fields", "dict"}, {"headers?", "dict"}, {"params?", "dict"}}, "Response", "POST a form as application/x-www-form-urlencoded. fields is a dict from name to text.", [self](Args &a) {
-		Call c;
-		c.method = "POST";
-		c.path = pathOf(a, self(a), a.s(0), "Http.Client.post_form", 3);
-		for (const auto &kv : pairsOf(a.v(1), "Http.Client.post_form: fields", a.line, a.col))
-			c.body += std::string(c.body.empty() ? "" : "&") + httplib::encode_uri_component(kv.first) + "=" + httplib::encode_uri_component(kv.second);
-		c.hasBody = true;
-		c.type = "application/x-www-form-urlencoded";
-		c.headers = headersArg(a, 2, "Http.Client.post_form");
-		return perform(a, "Http.Client.post_form", self(a), c);
+	auto withBody = [&](const char *name, const char *verb) {
+		std::string V = verb;
+		C.method(name, {{"path", "str"}, {"body?", "str | bytes | list[int]"}, {"content_type?", "str"}, {"headers?", "dict"}, {"query?", "dict"}}, "Response", V + " request with a body (content type default text/plain).", [self, V](Args &a) {
+			ClientP c = self(a);
+			std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client." + V, a.line, a.col), a.has(4) ? &a.v(4) : nullptr, "Http.Client." + V, a.line, a.col);
+			Hdrs h = headersOf(a.has(3) ? &a.v(3) : nullptr, "Http.Client", a.line, a.col);
+			std::string body = a.has(1) ? dataOf(a.v(1), "Http.Client." + V, a.line, a.col) : "";
+			if (!h.find("content-type") && a.has(1))
+				h.add("Content-Type", a.has(2) ? a.s(2) : "text/plain; charset=utf-8");
+			return run(*c, "Http.Client." + V, V, url, h, body, a);
+		});
+	};
+	withBody("post", "POST");
+	withBody("put", "PUT");
+	withBody("patch", "PATCH");
+	withBody("remove", "DELETE");
+	C.method("request", {{"method", "Method | str"}, {"path", "str"}, {"body?", "str | bytes | list[int]"}, {"content_type?", "str"}, {"headers?", "dict"}, {"query?", "dict"}}, "Response", "Any method.", [self](Args &a) {
+		ClientP c = self(a);
+		std::string verb = methodOf(a.v(0), "Http.Client.request", a.line, a.col);
+		std::string url = withQuery(fullUrl(*c, a.s(1), "Http.Client.request", a.line, a.col), a.has(5) ? &a.v(5) : nullptr, "Http.Client.request", a.line, a.col);
+		Hdrs h = headersOf(a.has(4) ? &a.v(4) : nullptr, "Http.Client", a.line, a.col);
+		if (!h.find("content-type") && a.has(2))
+			h.add("Content-Type", a.has(3) ? a.s(3) : "text/plain; charset=utf-8");
+		return run(*c, "Http.Client.request", verb, url, h, a.has(2) ? dataOf(a.v(2), "Http.Client.request", a.line, a.col) : "", a);
 	});
-	C.method("post_multipart", {{"path", "str"}, {"items", "list[FormItem]"}, {"headers?", "dict"}, {"params?", "dict"}}, "Response", "POST a multipart form (text fields and file uploads) made of FormItem objects.", [self](Args &a) {
-		Call c;
-		c.method = "POST";
-		c.path = pathOf(a, self(a), a.s(0), "Http.Client.post_multipart", 3);
-		httplib::UploadFormDataItems items;
+	C.method("post_json", {{"path", "str"}, {"value", "json"}, {"headers?", "dict"}}, "Response", "POST a value as JSON.", [self](Args &a) {
+		ClientP c = self(a);
+		Hdrs h = headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col);
+		h.set("Content-Type", "application/json");
+		return run(*c, "Http.Client.post_json", "POST", fullUrl(*c, a.s(0), "Http.Client.post_json", a.line, a.col), h, jsonStringify(a.v(1), a.line, a.col), a);
+	});
+	C.method("post_form", {{"path", "str"}, {"fields", "dict"}, {"headers?", "dict"}}, "Response", "POST a dict as an urlencoded form.", [self](Args &a) {
+		ClientP c = self(a);
+		Hdrs h = headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col);
+		h.set("Content-Type", "application/x-www-form-urlencoded");
+		std::string body;
+		for (const auto &kv : pairsOf(a.v(1), "Http.Client.post_form", a.line, a.col))
+			body += std::string(body.empty() ? "" : "&") + urlEncode(kv.first) + "=" + urlEncode(kv.second);
+		return run(*c, "Http.Client.post_form", "POST", fullUrl(*c, a.s(0), "Http.Client.post_form", a.line, a.col), h, body, a);
+	});
+	C.method("post_multipart", {{"path", "str"}, {"items", "list[FormItem]"}, {"headers?", "dict"}}, "Response", "POST a multipart form: a list of FormItem.", [self](Args &a) {
+		ClientP c = self(a);
+		std::vector<FormPart> parts;
 		for (const auto &e : static_cast<ListObject *>(a.v(1).ref.get())->elements) {
 			auto &f = static_cast<InstanceObject *>(e.ref.get())->fields;
-			auto str = [&](const char *k) { auto it = f.find(k); return it != f.end() && it->second.type == ValueType::STRING ? it->second.asString() : std::string(); };
-			items.push_back({str("name"), str("content"), str("filename"), str("content_type")});
+			FormPart p;
+			p.name = f["name"].asString();
+			p.content = f["content"].asString();
+			p.filename = f["filename"].asString();
+			p.type = f["content_type"].asString();
+			p.file = !p.filename.empty();
+			if (p.name.find_first_of("\"\r\n") != std::string::npos || p.filename.find_first_of("\"\r\n") != std::string::npos)
+				throw ValueError("Http.Client.post_multipart: a name or file name with a quote or a line break", a.line, a.col);
+			parts.push_back(p);
 		}
-		c.form = &items;
-		c.headers = headersArg(a, 2, "Http.Client.post_multipart");
-		return perform(a, "Http.Client.post_multipart", self(a), c);
+		std::string boundary = "----y--" + std::to_string((unsigned long long)clk::now().time_since_epoch().count());
+		Hdrs h = headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col);
+		h.set("Content-Type", "multipart/form-data; boundary=" + boundary);
+		return run(*c, "Http.Client.post_multipart", "POST", fullUrl(*c, a.s(0), "Http.Client.post_multipart", a.line, a.col), h, multipartBody(parts, boundary), a);
 	});
-	C.method("upload", {{"path", "str"}, {"next", "function"}, {"content_type?", "str"}, {"method?", "Method | str"}, {"headers?", "dict"}}, "Response", "Send a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or \"\" ends the body. method is POST (default), PUT or PATCH.", [self](Args &a) {
-		Call c;
-		c.method = a.has(3) ? methodOf(a.v(3), "Http.Client.upload", a.line, a.col) : "POST";
-		if (c.method != "POST" && c.method != "PUT" && c.method != "PATCH")
-			throw ValueError("Http.Client.upload: the method must be POST, PUT or PATCH", a.line, a.col);
-		c.path = pathOf(a, self(a), a.s(0), "Http.Client.upload", (size_t)-1);
-		c.producer = a.v(1);
-		c.hasBody = true;
-		c.type = a.has(2) ? a.s(2) : "application/octet-stream";
-		c.headers = headersArg(a, 4, "Http.Client.upload");
-		return perform(a, "Http.Client.upload", self(a), c);
-	});
-	C.method("download", {{"path", "str"}, {"file", "str"}, {"headers?", "dict"}, {"params?", "dict"}}, "Response", "GET a path and write the body to a file as it arrives (the Response's body is then empty).", [self](Args &a) {
-		Call c;
-		c.method = "GET";
-		c.path = pathOf(a, self(a), a.s(0), "Http.Client.download", 3);
-		c.saveTo = a.s(1);
-		c.headers = headersArg(a, 2, "Http.Client.download");
-		return perform(a, "Http.Client.download", self(a), c);
-	});
-	C.method("base_url", {}, "str", "The address this client talks to, without the path prefix.", [self](Args &a) { return Value::String(self(a)->base); });
-	C.method("host", {}, "str", "The server's host name.", [self](Args &a) { return Value::String(self(a)->host); });
-	C.method("port", {}, "int", "The server's port.", [self](Args &a) { return Value::Int(self(a)->cli->port()); });
-	C.method("is_connected", {}, "bool", "True while the connection of the last request is still open.", [self](Args &a) { return Value::Bool(self(a)->cli->is_socket_open() != 0); });
-
-	Class &T = m.cls("ResponseStream", "The answer to a request whose body is read piece by piece (Client.stream). Fields: status, ok, reason, headers.");
-	T.resource([](void *p) { auto *s = static_cast<StreamState *>(p); blocking([s] { delete s; return 0; }); });
-	Class &E = m.cls("EventStream", "Server-sent events from a server (Client.events). Fields: status, ok, headers.");
-	E.resource([](void *p) { auto *s = static_cast<StreamState *>(p); blocking([s] { delete s; return 0; }); });
-	Class *tp = &T, *ep = &E;
-	auto makeStream = [self](Args &a, const std::string &fn, const std::string &method, const std::string &path, const std::string &body, const std::string &type, const httplib::Headers &headers, Class *cls, bool events) {
-		ClientState *cs = self(a);
-		std::unique_ptr<StreamState> s(new StreamState);
-		s->owned = buildClient(cs->base, cs->cfg, nullptr, fn, a.line, a.col);
-		s->base = cs->base;
-		s->path = path;
-		s->method = method;
-		s->body = body;
-		s->type = type;
-		s->headers = headers;
-		s->timeout = cs->cfg.readT;
-		if (events)
-			s->headers.emplace("Accept", "text/event-stream");
-		if (!openStream(s.get()))
-			failRequest(a, fn, s->handle.error, cs->base, s->timeout);
-		const auto &resp = *s->handle.response;
-		Value hv = headersDict(resp.headers);
-		int status = resp.status;
-		std::string reason = resp.reason;
-		StreamState *raw = s.release();
-		Value v = cls->make(raw);
-		auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
-		f["status"] = Value::Int(status);
-		f["ok"] = Value::Bool(status >= 200 && status < 300);
-		f["reason"] = Value::String(reason);
-		f["headers"] = hv;
-		return std::make_pair(v, raw);
-	};
-	C.method("stream", {{"path", "str"}, {"method?", "Method | str"}, {"body?", "str | list[int]"}, {"content_type?", "str"}, {"headers?", "dict"}, {"params?", "dict"}}, "ResponseStream", "Send a request (default GET) on a connection of its own and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.", [self, makeStream, tp](Args &a) {
-		std::string fn = "Http.Client.stream", path = pathOf(a, self(a), a.s(0), fn, 5), body = a.has(2) ? dataOf(a.v(2), fn, a.line, a.col) : "";
-		std::string type = a.has(3) ? a.s(3) : a.has(2) ? "text/plain; charset=utf-8" : "";
-		return makeStream(a, fn, a.has(1) ? methodOf(a.v(1), fn, a.line, a.col) : "GET", path, body, type, headersArg(a, 4, fn), tp, false).first;
-	});
-	C.method("events", {{"path", "str"}, {"headers?", "dict"}, {"params?", "dict"}, {"reconnect?", "bool"}}, "EventStream", "Open a stream of server-sent events (text/event-stream) on a connection of its own. With reconnect true, a stream that ends is opened again from the last event id.", [self, makeStream, ep](Args &a) {
-		std::string fn = "Http.Client.events";
-		auto made = makeStream(a, fn, "GET", pathOf(a, self(a), a.s(0), fn, 2), "", "", headersArg(a, 1, fn), ep, true);
-		made.second->reconnect = a.has(3) && a.b(3);
-		return made.first;
-	});
-	T.method("read", {{"size?", "int"}}, "str", "The next piece of the body, up to size bytes (default 8192). \"\" at the end.", [](Args &a) {
-		if (a.has(0) && (a.i(0) < 1 || a.i(0) > (1 << 26)))
-			throw ValueError("Http.ResponseStream.read: size must be from 1 to 67108864", a.line, a.col);
-		return Value::String(readSome(a, a.handle<StreamState>(), a.has(0) ? (size_t)a.i(0) : 8192, "Http.ResponseStream.read"));
-	});
-	T.method("read_bytes", {{"size?", "int"}}, "list[int]", "The next piece of the body as bytes. An empty list at the end.", [](Args &a) {
-		if (a.has(0) && (a.i(0) < 1 || a.i(0) > (1 << 26)))
-			throw ValueError("Http.ResponseStream.read_bytes: size must be from 1 to 67108864", a.line, a.col);
-		return bytesValue(readSome(a, a.handle<StreamState>(), a.has(0) ? (size_t)a.i(0) : 8192, "Http.ResponseStream.read_bytes"));
-	});
-	T.method("read_all", {}, "str", "The rest of the body.", [](Args &a) {
-		auto *s = a.handle<StreamState>();
-		std::string all, piece;
-		while (!(piece = readSome(a, s, 65536, "Http.ResponseStream.read_all")).empty())
-			all += piece;
-		return Value::String(all);
-	});
-	T.method("ended", {}, "bool", "True once the whole body was read.", [](Args &a) { return Value::Bool(a.handle<StreamState>()->ended); });
-
-	E.method("next", {}, "ServerEvent | None", "The next event as a ServerEvent (event is \"message\" unless the server names one). None when the stream has ended. Waits for an event; raises TimeoutError after the client's read timeout.", [](Args &a) {
-		auto *s = a.handle<StreamState>();
-		std::string event = "message", data, id = s->lastId;
-		long long retry = 0;
-		bool any = false;
+	C.method("download", {{"path", "str"}, {"file", "str"}, {"headers?", "dict"}}, "Response", "GET a body straight into a file (the Response has no body). A status of 400 or more raises IOError and leaves no file.", [self](Args &a) {
+		ClientP c = self(a);
+		StreamP s = openStream(c, "Http.Client.download", fullUrl(*c, a.s(0), "Http.Client.download", a.line, a.col), headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col), a);
+		if (s->head.status >= 400)
+			throw IOError("Http.Client.download: HTTP " + std::to_string(s->head.status), a.line, a.col);
+		std::ofstream out(a.s(1), std::ios::binary);
+		if (!out)
+			throw IOError("Http.Client.download: cannot write '" + a.s(1) + "'", a.line, a.col);
 		for (;;) {
-			size_t nl = s->pending.find('\n');
-			if (nl == std::string::npos) {
-				std::string more = readSome(a, s, 4096, "Http.EventStream.next");
-				if (more.empty()) {
-					if (!s->reconnect)
-						return Value::None();
-					std::this_thread::sleep_for(std::chrono::milliseconds(s->retryMs));
-					if (!openStream(s))
-						throw IOError("Http.EventStream.next: cannot reconnect to " + s->base, a.line, a.col);
-					s->pending.clear();
-					continue;
+			std::string d = readPiece(*s, 16384, "Http.Client.download", a.line, a.col);
+			if (d.empty() && s->ended)
+				break;
+			out.write(d.data(), (std::streamsize)d.size());
+		}
+		return responseValue(s->head);
+	});
+	Class &RS = m.cls("ResponseStream", "A body read piece by piece: client.stream(path). Fields status, ok, headers.");
+	RS.resource([](void *p) { delete static_cast<StreamP *>(p); });
+	C.method("stream", {{"path", "str"}, {"query?", "dict"}, {"headers?", "dict"}}, "ResponseStream", "GET and return as soon as the headers are in; read the body with read().", [self, &RS](Args &a) {
+		ClientP c = self(a);
+		std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client.stream", a.line, a.col), a.has(1) ? &a.v(1) : nullptr, "Http.Client.stream", a.line, a.col);
+		StreamP s = openStream(c, "Http.Client.stream", url, headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col), a);
+		Value v = RS.make(new StreamP(s));
+		auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
+		f["status"] = Value::Int(s->head.status);
+		f["ok"] = Value::Bool(s->head.status >= 200 && s->head.status < 300);
+		f["headers"] = headersDict(s->head.headers);
+		return v;
+	});
+	auto stream = [](Args &a) { return *a.handle<StreamP>(); };
+	RS.method("read", {{"max?", "int"}}, "str", "The next piece of the body (at most max bytes, default 16384); \"\" at the end.", [stream](Args &a) {
+		StreamP s = stream(a);
+		return Value::String(readPiece(*s, a.has(0) ? (size_t)std::max(1LL, a.i(0)) : 16384, "Http.ResponseStream.read", a.line, a.col));
+	});
+	RS.method("read_bytes", {{"max?", "int"}}, "bytes", "Like read, as bytes.", [stream](Args &a) {
+		StreamP s = stream(a);
+		return bytesOrStr(readPiece(*s, a.has(0) ? (size_t)std::max(1LL, a.i(0)) : 16384, "Http.ResponseStream.read_bytes", a.line, a.col));
+	});
+	RS.method("read_all", {}, "str", "The rest of the body.", [stream](Args &a) {
+		StreamP s = stream(a);
+		std::string out;
+		while (!s->ended)
+			out += readPiece(*s, 16384, "Http.ResponseStream.read_all", a.line, a.col);
+		return Value::String(out);
+	});
+	RS.method("ended", {}, "bool", "True when the whole body was read.", [stream](Args &a) { return Value::Bool(stream(a)->ended); });
+
+	Class &ES = m.cls("EventStream", "Server-sent events: client.events(path). Fields status, headers.");
+	ES.resource([](void *p) { delete static_cast<StreamP *>(p); });
+	C.method("events", {{"path", "str"}, {"headers?", "dict"}}, "EventStream", "GET an event stream (text/event-stream); read it with next().", [self, &ES](Args &a) {
+		ClientP c = self(a);
+		Hdrs h = headersOf(a.has(1) ? &a.v(1) : nullptr, "Http.Client", a.line, a.col);
+		h.set("Accept", "text/event-stream");
+		StreamP s = openStream(c, "Http.Client.events", fullUrl(*c, a.s(0), "Http.Client.events", a.line, a.col), h, a);
+		Value v = ES.make(new StreamP(s));
+		auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
+		f["status"] = Value::Int(s->head.status);
+		f["headers"] = headersDict(s->head.headers);
+		return v;
+	});
+	ES.method("next", {}, "ServerEvent | None", "The next event, or None when the stream ended.", [stream](Args &a) {
+		StreamP s = stream(a);
+		for (;;) {
+			size_t end;
+			while ((end = s->pending.find("\n\n")) == std::string::npos && (end = s->pending.find("\r\n\r\n")) == std::string::npos) {
+				if (s->ended)
+					return Value::None();
+				s->pending += readPiece(*s, 4096, "Http.EventStream.next", a.line, a.col);
+			}
+			size_t sep = s->pending.compare(end, 4, "\r\n\r\n") == 0 ? 4 : 2;
+			std::string block = s->pending.substr(0, end);
+			s->pending.erase(0, end + sep);
+			std::string data, event, id;
+			long long retry = 0;
+			bool any = false;
+			size_t i = 0;
+			while (i <= block.size()) {
+				size_t nl = block.find('\n', i);
+				std::string line = block.substr(i, nl == std::string::npos ? std::string::npos : nl - i);
+				if (!line.empty() && line.back() == '\r')
+					line.pop_back();
+				if (!line.empty() && line[0] != ':') {
+					size_t c = line.find(':');
+					std::string k = line.substr(0, c), v = c == std::string::npos ? "" : line.substr(c + 1);
+					if (!v.empty() && v[0] == ' ')
+						v.erase(0, 1);
+					if (k == "data")
+						data += (any ? "\n" : "") + v, any = true;
+					else if (k == "event")
+						event = v;
+					else if (k == "id")
+						id = v;
+					else if (k == "retry")
+						retry = std::atoll(v.c_str());
 				}
-				s->pending += more;
-				continue;
+				if (nl == std::string::npos)
+					break;
+				i = nl + 1;
 			}
-			std::string line = s->pending.substr(0, nl);
-			s->pending.erase(0, nl + 1);
-			if (!line.empty() && line.back() == '\r')
-				line.pop_back();
-			if (line.empty()) { // a blank line ends one event
-				if (!any)
-					continue;
-				if (!data.empty() && data.back() == '\n')
-					data.pop_back();
-				s->lastId = id;
+			if (any || !event.empty())
 				return eventValue(data, event, id, retry);
-			}
-			if (line[0] == ':')
-				continue; // a comment, used as a keep-alive
-			size_t colon = line.find(':');
-			std::string field = line.substr(0, colon), value = colon == std::string::npos ? "" : line.substr(colon + 1);
-			if (!value.empty() && value[0] == ' ')
-				value.erase(0, 1);
-			if (field == "event") event = value, any = true;
-			else if (field == "data") data += value + "\n", any = true;
-			else if (field == "id") id = value, any = true;
-			else if (field == "retry" && atoi(value.c_str()) > 0) s->retryMs = atoi(value.c_str()), retry = s->retryMs;
 		}
 	});
-	E.method("last_id", {}, "str", "The id of the last event received.", [](Args &a) { return Value::String(a.handle<StreamState>()->lastId); });
+
+	auto setter = [&](const char *name, std::vector<Param> ps, const char *doc, std::function<void(ClientState &, Args &)> f) {
+		C.method(name, ps, "None", doc, [self, f](Args &a) {
+			ClientP c = self(a);
+			f(*c, a);
+			return Value::None();
+		});
+	};
+	setter("set_timeout", {{"seconds", "float"}, {"connect?", "float"}}, "Seconds a connect, a send or one wait for the answer may take (default 30; a negative value waits for ever). TimeoutError when it runs out.", [](ClientState &c, Args &a) {
+		c.cfg.timeout = a.f(0);
+		c.cfg.connectTimeout = a.has(1) ? a.f(1) : -1;
+	});
+	setter("set_verify", {{"on", "bool"}}, "Check the server's certificate and host name (default true). false turns both off: only for tests.", [](ClientState &c, Args &a) { c.cfg.verify = a.b(0); });
+	setter("set_ca_pem", {{"pem", "str"}}, "Trust this certificate authority (PEM text) instead of the system's.", [](ClientState &c, Args &a) { c.cfg.caPem = a.s(0); });
+	setter("set_ca_file", {{"path", "str"}}, "Trust the certificates of a PEM file instead of the system's.", [](ClientState &c, Args &a) { c.cfg.caFile = a.s(0); });
+	setter("set_certificate", {{"cert_pem", "str"}, {"key_pem", "str"}}, "Show this certificate to servers that ask for one (mutual TLS).", [](ClientState &c, Args &a) {
+		c.cfg.certPem = a.s(0);
+		c.cfg.keyPem = a.s(1);
+	});
+	setter("set_bearer_token", {{"token", "str"}}, "Send Authorization: Bearer <token> with every request.", [](ClientState &c, Args &a) {
+		if (!validHeaderValue(a.s(0)))
+			throw ValueError("Http.Client.set_bearer_token: a line break in the token", a.line, a.col);
+		c.cfg.token = a.s(0);
+	});
+	setter("set_basic_auth", {{"user", "str"}, {"password", "str"}}, "Send Authorization: Basic with every request.", [](ClientState &c, Args &a) {
+		c.cfg.user = a.s(0);
+		c.cfg.password = a.s(1);
+	});
+	setter("set_default_headers", {{"headers", "dict"}}, "Headers sent with every request (a request's own header of the same name wins).", [](ClientState &c, Args &a) { c.cfg.headers = headersOf(&a.v(0), "Http.Client.set_default_headers", a.line, a.col); });
+	setter("set_follow_redirects", {{"on", "bool"}, {"max?", "int"}}, "Follow 301, 302, 303, 307 and 308 (default true, at most 5). A redirect to another host drops Authorization and Cookie; https to http is never followed.", [](ClientState &c, Args &a) {
+		c.cfg.follow = a.b(0);
+		if (a.has(1))
+			c.cfg.maxRedirects = (int)a.i(1);
+	});
+	setter("set_max_body", {{"bytes", "int"}}, "The largest answer body accepted (default 256 MiB); a bigger one raises IOError.", [](ClientState &c, Args &a) { c.cfg.maxBody = (size_t)std::max(0LL, a.i(0)); });
+	setter("set_family", {{"family", "Family"}}, "Use IPv4 or IPv6 only.", [](ClientState &c, Args &a) { c.cfg.family = a.i(0) == 4 ? 4 : a.i(0) == 6 ? 6 : 0; });
+	setter("set_tls_versions", {{"lowest", "TlsVersion"}, {"highest?", "TlsVersion"}}, "Limit the TLS protocol versions.", [](ClientState &c, Args &a) {
+		c.cfg.minTls = (int)a.i(0);
+		c.cfg.maxTls = a.has(1) ? (int)a.i(1) : 0;
+	});
 }

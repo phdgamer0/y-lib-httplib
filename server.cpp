@@ -1,82 +1,62 @@
-// HTTP server: routes, hooks, static files, streaming replies, HTTPS and mutual TLS.
-#include "state.hpp"
-#include <openssl/pem.h>
-#include <openssl/ssl.h>
+// HTTP server: one y-- task per connection (keep-alive loop inside), Beast's parser, our own response writer.
+#include "server.hpp"
+#include "wire.hpp"
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #ifndef _WIN32
-#include <arpa/inet.h>
-#include <sys/socket.h>
 #include <unistd.h>
 #endif
 using namespace ymmlib;
+namespace fs = std::filesystem;
+using clk = std::chrono::steady_clock;
 
 Class *requestClass = nullptr, *serverResponseClass = nullptr;
-std::unique_ptr<Caller> callFn;
+static const char *H_FILE = " file", *H_FILE_TYPE = " file_type", *H_STREAM = " stream", *H_EVENTS = " events", *H_COOKIES = " cookies";
 
-ProgramQueue &programQueue() {
-	static ProgramQueue q;
-	return q;
-}
-int pumpProgram(double waitSeconds) {
-	auto &q = programQueue();
-	int n = 0;
-	for (;;) {
-		std::function<void()> task;
-		{
-			std::unique_lock<std::mutex> lk(q.mu);
-			if (q.tasks.empty() && n == 0 && waitSeconds > 0)
-				q.cv.wait_for(lk, std::chrono::duration<double>(waitSeconds));
-			if (q.tasks.empty())
-				return n;
-			task = std::move(q.tasks.front());
-			q.tasks.pop_front();
-		}
-		task();
-		n++;
-	}
-}
-void postProgram(std::function<void()> f) {
-	auto &q = programQueue();
-	{
-		std::lock_guard<std::mutex> lk(q.mu);
-		q.tasks.push_back(std::move(f));
-	}
-	q.cv.notify_all();
+ServerState::~ServerState() {
+	if (lfd >= 0)
+		net::close_fd(lfd);
+	for (int i = 0; i < 2; i++)
+		if (wake[i] >= 0)
+			net::close_fd(wake[i]);
 }
 
-PeerInfo peerOf(const httplib::Request &r) {
-	PeerInfo p;
-	p.sni = r.sni();
-	auto cert = r.peer_cert();
-	if (cert) {
-		p.has = true;
-		p.cn = cert.subject_cn();
-		p.issuer = cert.issuer_name();
-		p.serial = cert.serial();
-		for (const auto &s : cert.sans())
-			p.names.push_back(s.value);
-	}
-	return p;
-}
-static Value firstWins(const httplib::Params &params) {
+// ---- values: a request in, a response out (under the bridge lock)
+Value headersDict(const Hdrs &h) {
 	ValueMap out;
-	for (const auto &kv : params)
-		out.emplace(Value::String(kv.first), Value::String(kv.second));
+	for (const auto &kv : h.v) {
+		Value key = Value::String(lowerStr(kv.first));
+		auto it = out.find(key);
+		out[key] = Value::String(it == out.end() ? kv.second : it->second.asString() + ", " + kv.second);
+	}
 	return Value::Dict(out);
 }
-Value requestValue(const httplib::Request &r, const PeerInfo &peer) {
+Value paramsDict(const Params &p) {
+	ValueMap out;
+	for (const auto &kv : p)
+		out.emplace(Value::String(kv.first), Value::String(kv.second)); // the first one wins
+	return Value::Dict(out);
+}
+Value formItemValue(const FormPart &p) {
+	Value v = formItemClass->make(nullptr);
+	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
+	f["name"] = Value::String(p.name);
+	f["content"] = Value::String(p.content);
+	f["filename"] = Value::String(p.filename);
+	f["content_type"] = Value::String(p.type);
+	return v;
+}
+static Value requestValue(const ReqData &r) {
 	Value v = requestClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
-	std::vector<std::pair<std::string, Value>> params, form, files;
-	for (const auto &kv : r.path_params)
-		params.push_back({kv.first, Value::String(kv.second)});
-	ValueMap formMap, fileMap;
-	for (const auto &kv : r.form.fields)
-		formMap.emplace(Value::String(kv.first), Value::String(kv.second.content));
-	for (const auto &kv : r.form.files)
-		fileMap.emplace(Value::String(kv.first), formItemValue(kv.first, kv.second.content, kv.second.filename, kv.second.content_type));
+	ValueMap files;
+	for (const auto &p : r.files)
+		files.emplace(Value::String(p.name), formItemValue(p));
 	std::vector<Value> matches, ranges;
-	for (size_t i = 1; i < r.matches.size(); i++)
-		matches.push_back(Value::String(r.matches[i].str()));
+	for (const auto &m : r.matches)
+		matches.push_back(Value::String(m));
 	for (const auto &rg : r.ranges)
 		ranges.push_back(Value::List({Value::Int(rg.first), Value::Int(rg.second)}));
 	f["method"] = methodValue(r.method);
@@ -87,55 +67,58 @@ Value requestValue(const httplib::Request &r, const PeerInfo &peer) {
 	f["body"] = Value::String(r.body);
 	f["headers"] = headersDict(r.headers);
 	f["trailers"] = headersDict(r.trailers);
-	f["query"] = firstWins(r.params);
-	f["params"] = dictOf(params);
+	f["query"] = paramsDict(r.query);
+	f["params"] = paramsDict(r.params);
+	f["cookies"] = paramsDict(r.cookies);
 	f["matches"] = Value::List(matches);
-	f["form"] = Value::Dict(formMap);
-	f["files"] = Value::Dict(fileMap);
-	f["is_multipart"] = Value::Bool(r.is_multipart_form_data());
+	f["form"] = paramsDict(r.form);
+	f["files"] = Value::Dict(files);
+	f["is_multipart"] = Value::Bool(r.multipart);
 	f["ranges"] = Value::List(ranges);
 	f["remote_addr"] = Value::String(r.remote_addr);
 	f["remote_port"] = Value::Int(r.remote_port);
 	f["local_addr"] = Value::String(r.local_addr);
 	f["local_port"] = Value::Int(r.local_port);
-	f["sni"] = Value::String(peer.sni);
-	if (peer.has) {
+	f["sni"] = Value::String(r.sni);
+	if (r.has_cert) {
 		Value c = certClass->make(nullptr);
 		auto &cf = static_cast<InstanceObject *>(c.ref.get())->fields;
-		cf["name"] = Value::String(peer.cn);
-		cf["issuer"] = Value::String(peer.issuer);
-		cf["serial"] = Value::String(peer.serial);
-		cf["names"] = strList(peer.names);
+		cf["name"] = Value::String(r.cert_cn);
+		cf["issuer"] = Value::String(r.cert_issuer);
+		cf["serial"] = Value::String(r.cert_serial);
+		cf["names"] = strList(r.cert_names);
 		f["client_cert"] = c;
 	} else
 		f["client_cert"] = Value::None();
 	return v;
 }
-
-static const char *HIDDEN_FILE = " file", *HIDDEN_FILE_TYPE = " file_type", *HIDDEN_STREAM = " stream", *HIDDEN_EVENTS = " events";
-Value responseValue(const Reply &seed) {
+static Value responseValue(const ReplyData &seed) {
 	Value v = serverResponseClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
-	std::vector<std::pair<std::string, Value>> h;
-	for (const auto &kv : seed.headers)
-		h.push_back({kv.first, Value::String(kv.second)});
+	ValueMap h;
+	for (const auto &kv : seed.headers.v)
+		h[Value::String(kv.first)] = Value::String(kv.second);
 	f["status"] = Value::Int(seed.status);
 	f["body"] = Value::String(seed.body);
 	f["content_type"] = Value::String(seed.type);
-	f["headers"] = dictOf(h);
+	f["headers"] = Value::Dict(h);
 	return v;
 }
-Reply readResponse(const ServerP &s, const Value &res, const std::string &where, const Reply &seed) {
-	Reply r = seed;
+// what the handler left in the response; a wrong field raises
+static ReplyData readResponse(const Value &res, const std::string &where) {
+	ReplyData r;
 	auto &f = static_cast<InstanceObject *>(res.ref.get())->fields;
-	auto get = [&](const char *k) -> const Value * { auto it = f.find(k); return it == f.end() ? nullptr : &it->second; };
+	auto get = [&](const char *k) -> const Value * {
+		auto it = f.find(k);
+		return it == f.end() ? nullptr : &it->second;
+	};
 	const Value *x = get("status");
 	if (!x || x->type != ValueType::INT || x->asInt() < 100 || x->asInt() > 599)
 		throw ValueError(where + ": response.status must be an int from 100 to 599" + (x ? ", got " + valueToString(*x) : ""), 0, 0);
 	r.status = (int)x->asInt();
 	x = get("body");
-	if (!x || (x->type != ValueType::STRING && x->type != ValueType::LIST))
-		throw TypeError(where + ": response.body must be a str or a list[int]" + (x ? ", got " + typeOf(*x) : ""), 0, 0);
+	if (!x || (x->type != ValueType::STRING && x->type != ValueType::LIST && x->type != ValueType::BYTES))
+		throw TypeError(where + ": response.body must be a str, bytes or list[int]" + (x ? ", got " + typeOf(*x) : ""), 0, 0);
 	r.body = dataOf(*x, where, 0, 0);
 	x = get("content_type");
 	if (!x || x->type != ValueType::STRING)
@@ -144,43 +127,186 @@ Reply readResponse(const ServerP &s, const Value &res, const std::string &where,
 	x = get("headers");
 	if (!x || x->type != ValueType::DICT)
 		throw TypeError(where + ": response.headers must be a dict from str to str", 0, 0);
-	r.headers.clear();
 	for (const auto &h : static_cast<DictObject *>(x->ref.get())->items) {
 		if (h.first.type != ValueType::STRING || h.second.type != ValueType::STRING)
 			throw TypeError(where + ": response.headers must be a dict from str to str", 0, 0);
-		if (lowerStr(h.first.asString()) == "content-type")
-			r.type = h.second.asString();
+		const std::string &n = h.first.asString(), &v = h.second.asString();
+		if (!validHeaderName(n) || !validHeaderValue(v))
+			throw ValueError(where + ": the header '" + n + "' has a bad name or a value with a line break", 0, 0);
+		if (lowerStr(n) == "content-type")
+			r.type = v;
 		else
-			r.headers.emplace(h.first.asString(), h.second.asString());
+			r.headers.add(n, v);
 	}
-	if ((x = get(HIDDEN_FILE)) && x->type == ValueType::STRING) {
+	if (!validHeaderValue(r.type))
+		throw ValueError(where + ": response.content_type has a line break", 0, 0);
+	if ((x = get(H_FILE)) && x->type == ValueType::STRING) {
 		r.file = x->asString();
-		r.fileType = (x = get(HIDDEN_FILE_TYPE)) && x->type == ValueType::STRING ? x->asString() : "";
+		r.fileType = (x = get(H_FILE_TYPE)) && x->type == ValueType::STRING ? x->asString() : "";
 	}
-	if ((x = get(HIDDEN_STREAM)) && isFn(*x)) {
-		r.stream = s->nextStream++;
-		r.events = (get(HIDDEN_EVENTS) != nullptr);
-		s->streams[r.stream] = {*x, r.events};
+	if ((x = get(H_STREAM)) && isFn(*x)) {
+		r.stream = keep(*x);
+		r.events = get(H_EVENTS) != nullptr;
 	}
+	if ((x = get(H_COOKIES)) && x->type == ValueType::LIST)
+		for (const auto &c : static_cast<ListObject *>(x->ref.get())->elements)
+			r.cookies.push_back(c.asString());
 	return r;
 }
-static Reply seedOf(const httplib::Response &res) {
-	Reply r;
-	r.fromAnswer = true;
-	r.status = res.status < 100 ? 200 : res.status; // a file answer has no status yet when its hook runs
-	r.body = res.body;
-	r.type = res.get_header_value("Content-Type");
-	r.origStatus = r.status;
-	r.origBody = r.body;
-	r.origType = r.type;
-	for (const auto &kv : res.headers) {
-		if (lowerStr(kv.first) == "content-type")
-			continue;
-		r.headers.emplace(kv.first, kv.second);
-		r.origHeaders.push_back(lowerStr(kv.first) + ":" + kv.second);
+
+// ---- routing
+static std::vector<std::string> splitPath(const std::string &p) {
+	std::vector<std::string> out;
+	size_t i = 0;
+	while (i <= p.size()) {
+		size_t sl = p.find('/', i);
+		std::string seg = p.substr(i, sl == std::string::npos ? std::string::npos : sl - i);
+		if (!seg.empty())
+			out.push_back(seg);
+		if (sl == std::string::npos)
+			break;
+		i = sl + 1;
 	}
-	return r;
+	return out;
 }
+void addRoute(ServerState &s, const std::string &method, const std::string &pattern, const Value &fn, bool ws, int l, int c) {
+	Route r;
+	r.method = method;
+	r.pattern = pattern;
+	r.fn = keep(fn);
+	r.ws = ws;
+	if (pattern.empty() || pattern[0] != '/')
+		throw ValueError("Http.Server: a route pattern starts with \"/\" (got '" + pattern + "')", l, c);
+	if (pattern.find('(') != std::string::npos) {
+		try {
+			r.rx.reset(new std::regex("^" + pattern + "$"));
+		} catch (const std::regex_error &e) {
+			throw ValueError("Http.Server: bad regular expression in '" + pattern + "': " + e.what(), l, c);
+		}
+	} else {
+		r.segs = splitPath(pattern);
+		r.rest = !r.segs.empty() && r.segs.back() == "*";
+	}
+	s.routes.push_back(std::move(r));
+}
+static bool matchRoute(const Route &r, const std::string &path, ReqData &rq) {
+	if (r.rx) {
+		std::smatch m;
+		if (!std::regex_match(path, m, *r.rx))
+			return false;
+		rq.matches.clear();
+		for (size_t i = 1; i < m.size(); i++)
+			rq.matches.push_back(m[i].str());
+		return true;
+	}
+	std::vector<std::string> ps = splitPath(path);
+	size_t n = r.segs.size() - (r.rest ? 1 : 0);
+	if (r.rest ? ps.size() < n : ps.size() != n)
+		return false;
+	Params params;
+	for (size_t i = 0; i < n; i++) {
+		if (r.segs[i][0] == ':')
+			params.emplace_back(r.segs[i].substr(1), urlDecode(ps[i], false));
+		else if (r.segs[i] != ps[i])
+			return false;
+	}
+	if (r.rest) {
+		std::string tail;
+		for (size_t i = n; i < ps.size(); i++)
+			tail += (tail.empty() ? "" : "/") + urlDecode(ps[i], false);
+		params.emplace_back("*", tail);
+	}
+	rq.params = std::move(params);
+	return true;
+}
+
+// ---- static files and files from a handler
+static bool safeJoin(const std::string &root, const std::string &rel, fs::path &out) {
+	if (rel.find('\0') != std::string::npos || rel.find('\\') != std::string::npos)
+		return false;
+	for (const auto &seg : splitPath(rel))
+		if (seg == ".." || seg == ".")
+			return false;
+	std::error_code ec;
+	fs::path base = fs::weakly_canonical(root, ec);
+	if (ec)
+		return false;
+	fs::path full = fs::weakly_canonical(base / fs::path(rel).relative_path(), ec);
+	if (ec)
+		return false;
+	auto b = base.begin(), f = full.begin();
+	for (; b != base.end(); ++b, ++f)
+		if (f == full.end() || *b != *f)
+			return false; // outside the folder (also through a symbolic link)
+	out = full;
+	return true;
+}
+static bool fileReply(const std::string &path, const std::string &type, ReplyData &r) {
+	std::error_code ec;
+	if (!fs::is_regular_file(path, ec))
+		return false;
+	r.file = path;
+	r.fileType = type.empty() ? mimeOf(path) : type;
+	return true;
+}
+
+// ---- writing a response
+static void parseRange(const std::string &h, long long size, std::vector<std::pair<long long, long long>> &out) {
+	if (h.rfind("bytes=", 0) != 0)
+		return;
+	size_t i = 6;
+	while (i < h.size()) {
+		size_t comma = h.find(',', i);
+		std::string part = h.substr(i, comma == std::string::npos ? std::string::npos : comma - i);
+		size_t d = part.find('-');
+		if (d != std::string::npos) {
+			std::string a = part.substr(0, d), b = part.substr(d + 1);
+			a.erase(0, a.find_first_not_of(' '));
+			try {
+				long long first = a.empty() ? size - std::stoll(b) : std::stoll(a), last = a.empty() || b.empty() ? size - 1 : std::stoll(b);
+				out.push_back({std::max(0LL, first), std::min(last, size - 1)});
+			} catch (...) {
+			}
+		}
+		if (comma == std::string::npos)
+			break;
+		i = comma + 1;
+	}
+}
+static bool noBodyStatus(int s) { return s == 204 || s == 304 || (s >= 100 && s < 200); }
+static std::string headBlock(const ServerState &s, const ReplyData &r, long long length, bool chunked, bool keepAlive) {
+	std::string h;
+	h.reserve(256);
+	h += "HTTP/1.1 " + std::to_string(r.status) + " " + reasonOf(r.status) + "\r\n";
+	h += "Date: " + httpDate() + "\r\n";
+	bool hasType = r.headers.find("content-type") != nullptr;
+	if (!hasType && !noBodyStatus(r.status) && (length != 0 || chunked) && !r.type.empty())
+		h += "Content-Type: " + r.type + "\r\n";
+	for (const auto &kv : s.defaultHeaders)
+		if (!r.headers.find(lowerStr(kv.first)))
+			h += kv.first + ": " + kv.second + "\r\n";
+	for (const auto &kv : r.headers.v)
+		h += kv.first + ": " + kv.second + "\r\n";
+	for (const auto &c : r.cookies)
+		h += "Set-Cookie: " + c + "\r\n";
+	if (chunked)
+		h += "Transfer-Encoding: chunked\r\n";
+	else if (!noBodyStatus(r.status))
+		h += "Content-Length: " + std::to_string(length) + "\r\n";
+	h += keepAlive ? "Connection: keep-alive\r\n\r\n" : "Connection: close\r\n\r\n";
+	return h;
+}
+static bool writeChunk(net::Conn &c, const std::string &d) {
+	if (d.empty())
+		return true;
+	char hex[24];
+	int n = snprintf(hex, sizeof hex, "%zx\r\n", d.size());
+	std::string out(hex, (size_t)n);
+	out += d;
+	out += "\r\n";
+	return c.write_all(out.data(), out.size());
+}
+static std::string describe(const LangError &e) { return e.type + ": " + e.message; }
 static std::string pieceOf(const Value &v, bool events, bool &end) {
 	end = false;
 	if (v.type == ValueType::NONE) {
@@ -189,217 +315,590 @@ static std::string pieceOf(const Value &v, bool events, bool &end) {
 	}
 	if (events && v.type == ValueType::INSTANCE)
 		return eventText(v, "the events function", 0, 0);
-	if (v.type == ValueType::STRING || v.type == ValueType::LIST) {
+	if (v.type == ValueType::STRING || v.type == ValueType::LIST || v.type == ValueType::BYTES) {
 		std::string d = dataOf(v, "the stream function", 0, 0);
 		end = d.empty() && !events;
 		return d;
 	}
-	throw TypeError("a stream function must return a str, list[int]" + std::string(events ? ", ServerEvent" : "") + " or None; got " + typeOf(v), 0, 0);
+	throw TypeError("a stream function must return a str, bytes, list[int]" + std::string(events ? ", ServerEvent" : "") + " or None; got " + typeOf(v), 0, 0);
 }
-void applyReply(const ServerP &s, const Reply &r, httplib::Response &res) {
-	if (!r.fromAnswer || r.status != r.origStatus)
-		res.status = r.status;
-	for (const auto &kv : r.headers)
-		if (!r.fromAnswer || std::find(r.origHeaders.begin(), r.origHeaders.end(), lowerStr(kv.first) + ":" + kv.second) == r.origHeaders.end())
-			res.set_header(kv.first, kv.second);
-	if (!r.file.empty()) {
-		if (!r.fileType.empty())
-			res.set_file_content(r.file, r.fileType);
-		else
-			res.set_file_content(r.file);
-	} else if (r.stream >= 0) {
-		long long id = r.stream;
-		// each piece is asked from the y-- function on the program's thread; None or "" ends the body
-		res.set_chunked_content_provider(
-			r.type,
-			[s, id](size_t, httplib::DataSink &sink) {
-				struct Piece {
-					std::string data;
-					bool end = true;
-				};
-				Piece p;
-				bool ok = onProgram<Piece>([s, id] {
-					Piece q;
-					auto it = s->streams.find(id);
-					if (it == s->streams.end())
-						return q;
-					try {
-						bool end;
-						Value v = (*callFn)(it->second.first, {}, 0, 0);
-						q.data = pieceOf(v, it->second.second, end);
-						q.end = end;
-					} catch (const LangError &e) {
-						fprintf(stderr, "[Http] a stream function failed: %s: %s\n", e.type.c_str(), e.message.c_str());
-					}
-					return q;
-				}, p);
-				if (!ok || p.end) {
-					sink.done();
-					return true;
-				}
-				return sink.write(p.data.data(), p.data.size());
-			},
-			[s, id](bool) { postProgram([s, id] { s->streams.erase(id); }); });
-	} else if (!r.fromAnswer ? (r.status != 204 || !r.body.empty()) : (r.body != r.origBody || r.type != r.origType))
-		res.set_content(r.body, r.type);
-}
-X509_STORE *storeFromPem(const std::string &pem) {
-	BIO *bio = BIO_new_mem_buf(pem.data(), (int)pem.size());
-	X509_STORE *store = X509_STORE_new();
-	int n = 0;
-	while (X509 *x = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr)) {
-		X509_STORE_add_cert(store, x);
-		X509_free(x);
-		n++;
-	}
-	BIO_free(bio);
-	ERR_clear_error();
-	if (n == 0) {
-		X509_STORE_free(store);
-		return nullptr;
-	}
-	return store;
-}
-
-// A client that keeps its connection open would hold the server's worker thread for up to the keep-alive time
-// after stop(). The library gives no way to reach those sockets, so find them: they are this process's TCP
-// sockets whose local port is the server's port. Shut them down; the worker closes its own descriptor.
-static void dropIdleConnections(int port) {
-#ifndef _WIN32
-	if (port <= 0)
-		return;
-	long maxfd = sysconf(_SC_OPEN_MAX);
-	for (int fd = 3; fd < (maxfd > 4096 ? 4096 : maxfd); fd++) {
-		int type = 0;
-		socklen_t tl = sizeof type;
-		if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &tl) != 0 || type != SOCK_STREAM)
-			continue;
-		sockaddr_storage ss{};
-		socklen_t len = sizeof ss;
-		if (getsockname(fd, reinterpret_cast<sockaddr *>(&ss), &len) != 0)
-			continue;
-		int p = ss.ss_family == AF_INET ? ntohs(reinterpret_cast<sockaddr_in *>(&ss)->sin_port) : ss.ss_family == AF_INET6 ? ntohs(reinterpret_cast<sockaddr_in6 *>(&ss)->sin6_port) : -1;
-		sockaddr_storage peer{};
-		socklen_t pl = sizeof peer;
-		if (p == port && getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &pl) == 0) // connected, not the listening socket
-			shutdown(fd, SHUT_RDWR);
-	}
-#else
-	(void)port;
-#endif
-}
-static void stopServer(const ServerP &s) {
-	s->accepting = false;
-	if (s->serving) {
-		s->serving = false;
-		programQueue().sources--;
-	}
-	if (s->svr)
-		s->svr->stop();
-	closeAllWebSockets(*s);
-	dropIdleConnections(s->port);
-	// workers that wait for the program get served until the server's thread has ended, or the join would hang
-	if (s->thread.joinable()) {
-		std::atomic<bool> joined{false};
-		std::thread j([&] {
-			s->thread.join();
-			joined = true;
-		});
-		while (!joined)
-			pumpProgram(0.005);
-		j.join();
-	}
-}
-static void startServer(Args &a, const ServerP &s, const std::string &fn) {
-	if (s->thread.joinable())
-		throw ValueError(fn + ": the server was already started", a.line, a.col);
-	if (a.i(1) < 0 || a.i(1) > 65535)
-		throw ValueError(fn + ": port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);
-	s->port = a.i(1) == 0 ? s->svr->bind_to_any_port(a.s(0)) : (s->svr->bind_to_port(a.s(0), (int)a.i(1)) ? (int)a.i(1) : -1);
-	if (s->port <= 0)
-		throw IOError(fn + ": cannot listen on " + a.s(0) + ":" + std::to_string(a.i(1)) + " (in use, or not allowed)", a.line, a.col);
-	httplib::Server *svr = s->svr.get();
-	s->thread = std::thread([svr] { svr->listen_after_bind(); });
-	svr->wait_until_ready();
-	s->serving = true;
-	s->accepting = true;
-	programQueue().sources++;
-}
-
-// ------------------------------------------------------------------------------------------- running y-- code
-struct Out { // plain data: no y-- value leaves the program's thread
-	Reply reply;
-	long long code = 0;
-	bool ok = false, failed = false;
-};
-static Reply internalError() {
-	Reply f;
-	f.status = 500;
-	f.body = "Internal Server Error";
-	return f;
-}
-static long long hookCode(const Value &v, const std::string &where) {
-	if (v.type == ValueType::NONE)
-		return 0;
-	if (v.type == ValueType::BOOL)
-		return v.asBool() ? 1 : 0;
-	if (v.type == ValueType::INT && (v.asInt() == 0 || v.asInt() == 1))
-		return v.asInt();
-	throw TypeError(where + " must return Http.HookResult.HANDLED or UNHANDLED (or None), got " + typeOf(v), 0, 0);
-}
-// on the program's thread: call function number idx with (request, response, extra...) and collect the response
-static Out runFn(const ServerP &s, size_t idx, const std::string &where, const httplib::Request &req, const PeerInfo &peer, const Reply &seed, const std::vector<Value> &extra, bool wantCode) {
-	Out o;
-	Value rq = requestValue(req, peer), rs = responseValue(seed);
-	std::vector<Value> args{rq, rs};
-	args.insert(args.end(), extra.begin(), extra.end());
+// the next piece of a streamed body from the y-- function. false: the body ends (or the function failed)
+static bool nextPiece(const ReplyData &r, std::string &piece) {
 	try {
-		Value v = (*callFn)(s->fns[idx], args, 0, 0);
-		if (wantCode)
-			o.code = hookCode(v, where);
-		o.reply = readResponse(s, rs, where, seed);
-		o.ok = true;
-	} catch (const LangError &e) { // the program goes on; the client gets a 500
-		fprintf(stderr, "[Http] %s failed: %s: %s\n", where.c_str(), e.type.c_str(), e.message.c_str());
-		o.failed = true;
-		o.reply = internalError();
-		o.code = 1;
-		auto h = s->hooks.find("on_exception");
-		if (h != s->hooks.end()) {
-			Value rs2 = responseValue(internalError());
-			try {
-				(*callFn)(s->fns[h->second], {rq, rs2, Value::String(e.type + ": " + e.message)}, 0, 0);
-				o.reply = readResponse(s, rs2, "the on_exception function", internalError());
-			} catch (const LangError &e2) {
-				fprintf(stderr, "[Http] the on_exception function failed: %s: %s\n", e2.type.c_str(), e2.message.c_str());
+		GVal f, out;
+		{
+			ConcBridgeGuard g;
+			f.v = r.stream->v;
+		}
+		out.v = callY(f.v, {});
+		ConcBridgeGuard g;
+		bool end;
+		piece = pieceOf(out.v, r.events, end);
+		return !end;
+	} catch (const LangError &e) {
+		if (e.type == "CancelledError")
+			throw;
+		fprintf(stderr, "[Http] a stream function failed: %s\n", describe(e).c_str());
+	}
+	return false;
+}
+// returns false when the connection must close
+static bool writeReply(ServerState &s, net::Conn &c, ReplyData &r, const ReqData &rq, bool keepAlive) {
+	const bool head = rq.method == "HEAD";
+	c.idle = s.writeTimeout;
+	if (!r.file.empty()) {
+		std::error_code ec;
+		auto size = (long long)fs::file_size(r.file, ec);
+		std::ifstream in(r.file, std::ios::binary);
+		if (ec || !in) {
+			r.file.clear();
+			r.status = 404;
+			r.body = "Not Found";
+			r.type = "text/plain; charset=utf-8";
+		} else {
+			r.type = r.fileType;
+			long long first = 0, last = size - 1;
+			bool partial = false;
+			if (const std::string *rg = rq.headers.find("range")) {
+				std::vector<std::pair<long long, long long>> v;
+				parseRange(*rg, size, v);
+				if (v.size() == 1 && v[0].first <= v[0].second && v[0].first < size) {
+					first = v[0].first;
+					last = v[0].second;
+					partial = true;
+				} else {
+					r.status = 416;
+					r.headers.set("Content-Range", "bytes */" + std::to_string(size));
+					r.file.clear();
+					r.body = "";
+				}
+			}
+			if (!r.file.empty()) {
+				r.headers.set("Accept-Ranges", "bytes");
+				std::string etag = "\"" + std::to_string(size) + "-" + std::to_string((long long)fs::last_write_time(r.file, ec).time_since_epoch().count()) + "\"";
+				r.headers.set("ETag", etag);
+				const std::string *inm = rq.headers.find("if-none-match");
+				if (inm && *inm == etag && !partial) {
+					r.status = 304;
+					r.file.clear();
+					r.body = "";
+				}
+			}
+			if (!r.file.empty()) {
+				if (partial) {
+					r.status = 206;
+					r.headers.set("Content-Range", "bytes " + std::to_string(first) + "-" + std::to_string(last) + "/" + std::to_string(size));
+				}
+				long long len = last - first + 1;
+				std::string h = headBlock(s, r, len, false, keepAlive);
+				if (!c.write_all(h.data(), h.size()))
+					return false;
+				if (head)
+					return keepAlive;
+				in.seekg(first);
+				std::string buf(65536, '\0');
+				for (long long left = len; left > 0;) {
+					in.read(&buf[0], (std::streamsize)std::min<long long>(left, (long long)buf.size()));
+					auto got = in.gcount();
+					if (got <= 0 || !c.write_all(buf.data(), (size_t)got))
+						return false;
+					left -= got;
+				}
+				return keepAlive;
 			}
 		}
 	}
-	return o;
-}
-// from a worker: run it on the program's thread. false: the program did not answer
-static bool runOnProgram(const ServerP &s, size_t idx, const std::string &where, const httplib::Request &req, const Reply &seed, std::vector<Value> extra, bool wantCode, Out &out) {
-	if (!s->accepting)
+	if (r.stream) {
+		r.chunked = rq.version != "HTTP/1.0";
+		if (r.events) {
+			r.headers.set("Cache-Control", "no-cache");
+			r.type = "text/event-stream";
+		}
+		std::string h = headBlock(s, r, 0, r.chunked, keepAlive && r.chunked);
+		if (!c.write_all(h.data(), h.size()))
+			return false;
+		if (head)
+			return keepAlive && r.chunked;
+		std::string piece;
+		while (nextPiece(r, piece)) {
+			c.idle = s.writeTimeout;
+			if (!(r.chunked ? writeChunk(c, piece) : c.write_all(piece.data(), piece.size())))
+				return false;
+		}
+		c.idle = s.writeTimeout;
+		if (r.chunked)
+			return c.write_all("0\r\n\r\n", 5) && keepAlive;
 		return false;
-	auto copy = std::make_shared<httplib::Request>(req);
-	PeerInfo peer = peerOf(req);
-	return onProgram<Out>([s, idx, where, copy, peer, seed, extra, wantCode] { return runFn(s, idx, where, *copy, peer, seed, extra, wantCode); }, out);
-}
-static size_t addFn(const ServerP &s, const Value &fn) {
-	s->fns.push_back(fn);
-	return s->fns.size() - 1;
-}
-static size_t hookSlot(const ServerP &s, const std::string &name, const Value &fn, bool &first) {
-	auto it = s->hooks.find(name);
-	first = it == s->hooks.end();
-	if (first)
-		return s->hooks[name] = addFn(s, fn);
-	s->fns[it->second] = fn;
-	return it->second;
+	}
+	const bool noBody = noBodyStatus(r.status);
+	std::string out = headBlock(s, r, (long long)r.body.size(), false, keepAlive);
+	if (!head && !noBody && r.body.size() < 65536)
+		out += r.body;
+	if (!c.write_all(out.data(), out.size()))
+		return false;
+	if (!head && !noBody && r.body.size() >= 65536 && !c.write_all(r.body.data(), r.body.size()))
+		return false;
+	return keepAlive;
 }
 
+// ---- running the y-- side of one request
+struct Invoked {
+	ReplyData r;
+	bool failed = false;
+	std::string error;
+};
+static Invoked invoke(const YValP &fn, const ReqData &rq, const ReplyData &seed, const std::string &what, const std::string &errText = "") {
+	Invoked o;
+	GVal reqv, resv, f, t, ret;
+	{
+		ConcBridgeGuard g;
+		reqv.v = requestValue(rq);
+		resv.v = responseValue(seed);
+		f.v = fn->v;
+		if (!errText.empty())
+			t.v = Value::String(errText);
+	}
+	try {
+		if (errText.empty())
+			ret.v = callY(f.v, {reqv.v, resv.v});
+		else
+			ret.v = callY(f.v, {reqv.v, resv.v, t.v});
+		ConcBridgeGuard g;
+		o.r = readResponse(resv.v, what);
+	} catch (const LangError &e) {
+		if (e.type == "CancelledError")
+			throw;
+		o.failed = true;
+		o.error = describe(e);
+	} catch (const std::exception &e) {
+		o.failed = true;
+		o.error = e.what();
+	}
+	return o;
+}
+static ReplyData plain(int status, const std::string &text) {
+	ReplyData r;
+	r.status = status;
+	r.body = text.empty() ? reasonOf(status) : text;
+	return r;
+}
+static void routeRequest(ServerState &s, ReqData &rq, ReplyData &out, const Route *&ws) {
+	ws = nullptr;
+	auto hook = [&](const char *name) -> const YValP * {
+		auto it = s.hooks.find(name);
+		return it == s.hooks.end() ? nullptr : &it->second;
+	};
+	// a hook gets the request and the answer as it stands; it returns HookResult.HANDLED when it filled the answer in
+	auto runHook = [&](const char *name, ReplyData &seed, bool &handled, bool &failed, bool takeAnswer) {
+		const YValP *h = hook(name);
+		handled = false;
+		failed = false;
+		if (!h)
+			return;
+		GVal reqv, resv, f, ret;
+		{
+			ConcBridgeGuard g;
+			reqv.v = requestValue(rq);
+			resv.v = responseValue(seed);
+			f.v = (*h)->v;
+		}
+		try {
+			ret.v = callY(f.v, {reqv.v, resv.v});
+			ConcBridgeGuard g;
+			handled = ret.v.type == ValueType::INT && ret.v.asInt() == 1;
+			if (handled || takeAnswer)
+				seed = readResponse(resv.v, std::string("Http.Server.") + name);
+		} catch (const LangError &e) {
+			if (e.type == "CancelledError")
+				throw;
+			fprintf(stderr, "[Http] %s failed: %s\n", name, describe(e).c_str());
+			failed = true;
+		}
+	};
+	bool handled, failed;
+	ReplyData seed;
+	runHook("before_routing", seed, handled, failed, false);
+	if (handled) {
+		out = seed;
+		return;
+	}
+	const Route *found = nullptr;
+	std::set<std::string> allowed;
+	for (const auto &r : s.routes) {
+		if (!matchRoute(r, rq.path, rq))
+			continue;
+		if (r.ws ? (rq.method == "GET") : (r.method == rq.method || (rq.method == "HEAD" && r.method == "GET"))) {
+			found = &r;
+			rq.matched_route = r.pattern;
+			break;
+		}
+		allowed.insert(r.method);
+	}
+	if (found && found->ws) {
+		ws = found;
+		return;
+	}
+	if (!found && (rq.method == "GET" || rq.method == "HEAD"))
+		for (const auto &m : s.mounts) {
+			std::string pre = m.prefix == "/" ? "" : m.prefix;
+			if (!(pre.empty() || rq.path == pre || rq.path.compare(0, pre.size() + 1, pre + "/") == 0))
+				continue;
+			fs::path p;
+			if (!safeJoin(m.dir, rq.path.substr(pre.size()), p))
+				continue;
+			std::error_code ec;
+			if (fs::is_directory(p, ec))
+				p /= "index.html";
+			ReplyData fa;
+			if (fileReply(p.string(), "", fa)) {
+				std::string ext = p.extension().string();
+				auto it = s.mimes.find(lowerStr(ext.empty() ? "" : ext.substr(1)));
+				if (it != s.mimes.end())
+					fa.fileType = it->second;
+				out = fa;
+				return;
+			}
+		}
+	runHook("before_handler", seed, handled, failed, false);
+	if (handled) {
+		out = seed;
+		return;
+	}
+	if (!found) {
+		out = allowed.empty() ? plain(404, "") : plain(405, "");
+		if (!allowed.empty()) {
+			std::string al;
+			for (const auto &m : allowed)
+				al += (al.empty() ? "" : ", ") + m;
+			out.headers.set("Allow", al);
+		}
+	} else {
+		Invoked o = invoke(found->fn, rq, ReplyData(), "the handler of " + rq.method + " " + rq.path);
+		if (o.failed) {
+			fprintf(stderr, "[Http] the handler of %s %s failed: %s\n", rq.method.c_str(), rq.path.c_str(), o.error.c_str());
+			out = plain(500, "");
+			if (const YValP *h = hook("on_exception")) {
+				Invoked e = invoke(*h, rq, out, "on_exception", o.error);
+				if (!e.failed)
+					out = e.r;
+			}
+		} else
+			out = o.r;
+	}
+	if (hook("after_routing")) {
+		seed = out;
+		runHook("after_routing", seed, handled, failed, true);
+		if (!failed)
+			out = seed;
+	}
+	if (out.status >= 400 && out.body.empty() && out.file.empty() && !out.stream) {
+		if (hook("on_error")) {
+			seed = out;
+			runHook("on_error", seed, handled, failed, true);
+			if (!failed)
+				out = seed;
+		}
+		if (out.body.empty() && out.file.empty() && !out.stream)
+			out.body = reasonOf(out.status);
+	}
+}
+
+// ---- one connection
+static void answerAndClose(ServerState &s, net::Conn &c, int status, const std::string &text) {
+	ReplyData r = plain(status, text);
+	ReqData rq;
+	c.deadline = clk::now() + std::chrono::seconds(2);
+	writeReply(s, c, r, rq, false);
+}
+static clk::time_point after(double seconds) { return clk::now() + std::chrono::duration_cast<clk::duration>(std::chrono::duration<double>(seconds)); }
+static void serveConn(ServerP sp, std::shared_ptr<net::Conn> cp) {
+	ServerState &s = *sp;
+	net::Conn &c = *cp;
+	ConnRec rec;
+	rec.c = &c;
+	{
+		std::lock_guard<std::mutex> lk(s.mu);
+		s.conns.insert(&rec);
+	}
+	s.nconn++;
+	struct Done {
+		ServerState &s;
+		ConnRec &rec;
+		~Done() {
+			{
+				std::lock_guard<std::mutex> lk(s.mu);
+				s.conns.erase(&rec);
+			}
+			s.nconn--;
+		}
+	} done{s, rec};
+	try {
+		if (s.nconn.load() > (int)s.maxConnections) {
+			answerAndClose(s, c, 503, "Too many connections");
+			return;
+		}
+		if (s.tls) {
+			c.deadline = after(s.headerTimeout);
+			if (!net::tls_server(c, *s.ctx))
+				return;
+			c.deadline = clk::time_point::max();
+		}
+		ParkStream st{&c};
+		beast::flat_buffer buf(s.maxHeader + 4096);
+		for (size_t nreq = 0; !s.stopping; nreq++) {
+			rec.busy = false;
+			if (s.stopping)
+				break;
+			if (buf.size() == 0) { // idle: wait for the first byte of the next request
+				c.deadline = clk::time_point::max();
+				c.idle = nreq == 0 ? s.headerTimeout : s.keepAlive;
+				if (!c.wait(false))
+					break;
+			}
+			rec.busy = true;
+			c.idle = s.readTimeout;
+			c.deadline = after(s.headerTimeout);
+			http::request_parser<http::string_body> parser;
+			parser.header_limit((std::uint32_t)s.maxHeader);
+			parser.body_limit((std::uint64_t)s.maxBody);
+			bec ec;
+			http::read_header(st, buf, parser, ec);
+			if (ec) {
+				if (ec == http::error::end_of_stream || ec == boost::asio::error::eof || ec == boost::asio::error::connection_reset)
+					break;
+				if (ec == beast::error::timeout)
+					answerAndClose(s, c, 408, "");
+				else if (ec == http::error::header_limit)
+					answerAndClose(s, c, 431, "");
+				else
+					answerAndClose(s, c, 400, "");
+				break;
+			}
+			auto &msg = parser.get();
+			const bool hasCL = msg.find(http::field::content_length) != msg.end(), hasTE = msg.find(http::field::transfer_encoding) != msg.end();
+			if (hasCL && hasTE) { // request smuggling: refuse, do not guess which one a proxy in front used
+				answerAndClose(s, c, 400, "Content-Length together with Transfer-Encoding");
+				break;
+			}
+			ReqData rq;
+			rq.method = std::string(msg.method_string());
+			rq.target = std::string(msg.target());
+			rq.version = msg.version() == 11 ? "HTTP/1.1" : "HTTP/1.0";
+			if (rq.target.empty() || (rq.target[0] != '/' && rq.target != "*")) { // absolute-form is not served
+				answerAndClose(s, c, 400, "");
+				break;
+			}
+			size_t q = rq.target.find('?');
+			rq.path = urlDecode(rq.target.substr(0, q), false);
+			if (rq.path.find('\0') != std::string::npos) {
+				answerAndClose(s, c, 400, "");
+				break;
+			}
+			if (q != std::string::npos) {
+				rq.query_text = rq.target.substr(q + 1);
+				rq.query = parseQuery(rq.query_text);
+			}
+			for (const auto &f : msg)
+				rq.headers.add(std::string(f.name_string()), std::string(f.value()));
+			if (const std::string *ck = rq.headers.find("cookie")) {
+				size_t i = 0;
+				while (i < ck->size()) {
+					size_t semi = ck->find(';', i);
+					std::string part = ck->substr(i, semi == std::string::npos ? std::string::npos : semi - i);
+					part.erase(0, part.find_first_not_of(' '));
+					size_t eq = part.find('=');
+					if (eq != std::string::npos)
+						rq.cookies.emplace_back(part.substr(0, eq), part.substr(eq + 1));
+					if (semi == std::string::npos)
+						break;
+					i = semi + 1;
+				}
+			}
+			std::string conn = lowerStr(rq.headers.get("connection"));
+			rq.keepAlive = rq.version == "HTTP/1.1" ? conn.find("close") == std::string::npos : conn.find("keep-alive") != std::string::npos;
+			rq.remote_addr = c.peer_ip;
+			rq.remote_port = c.peer_port;
+			rq.local_addr = c.local_ip;
+			rq.local_port = c.local_port;
+			rq.sni = c.sni;
+			if (c.peer_cert) {
+				rq.has_cert = true;
+				rq.cert_cn = c.peer_cn;
+				rq.cert_issuer = c.peer_issuer;
+				rq.cert_serial = c.peer_serial;
+				rq.cert_names = c.peer_names;
+			}
+			// a body: Expect: 100-continue is answered once the headers are within the limits
+			if (!parser.is_done()) {
+				if (beast::iequals(std::string(msg[http::field::expect]), "100-continue")) {
+					unsigned long long n = 0;
+					if (hasCL) {
+						try {
+							n = std::stoull(std::string(msg[http::field::content_length]));
+						} catch (...) {
+						}
+					}
+					if (n > s.maxBody) {
+						answerAndClose(s, c, 413, "");
+						break;
+					}
+					static const char cont[] = "HTTP/1.1 100 Continue\r\n\r\n";
+					if (!c.write_all(cont, sizeof cont - 1))
+						break;
+				}
+				c.deadline = after(std::max(s.readTimeout * 4, 30.0));
+				http::read(st, buf, parser, ec);
+				if (ec) {
+					if (ec == http::error::body_limit)
+						answerAndClose(s, c, 413, "");
+					else if (ec == beast::error::timeout)
+						answerAndClose(s, c, 408, "");
+					else if (ec != boost::asio::error::eof && ec != boost::asio::error::connection_reset)
+						answerAndClose(s, c, 400, "");
+					break;
+				}
+			}
+			c.deadline = clk::time_point::max();
+			rq.body = std::move(msg.body());
+			std::string ctype = lowerStr(rq.headers.get("content-type"));
+			if (ctype.rfind("application/x-www-form-urlencoded", 0) == 0)
+				rq.form = parseQuery(rq.body);
+			else if (ctype.rfind("multipart/form-data", 0) == 0) {
+				size_t b = ctype.find("boundary=");
+				if (b != std::string::npos) {
+					std::string boundary = rq.headers.get("content-type").substr(b + 9);
+					if (!boundary.empty() && boundary[0] == '"')
+						boundary = boundary.substr(1, boundary.find('"', 1) - 1);
+					rq.multipart = true;
+					if (!parseMultipart(rq.body, boundary, rq)) {
+						answerAndClose(s, c, 400, "bad multipart body");
+						break;
+					}
+				}
+			}
+			ReplyData reply;
+			const Route *wsr = nullptr;
+			routeRequest(s, rq, reply, wsr);
+			if (wsr) {
+				std::string left((const char *)buf.cdata().data(), buf.size());
+				wsUpgrade(sp, c, rq, *wsr, left);
+				break; // the connection belongs to the WebSocket until it ends
+			}
+			s.served++;
+			bool ka = rq.keepAlive && !s.stopping && nreq + 1 < s.maxRequests;
+			if (!writeReply(s, c, reply, rq, ka))
+				break;
+			if (s.hooks.count("on_log"))
+				invoke(s.hooks["on_log"], rq, reply, "on_log");
+		}
+	} catch (const LangError &e) {
+		if (e.type != "CancelledError")
+			fprintf(stderr, "[Http] a connection ended: %s\n", describe(e).c_str());
+	}
+}
+
+// ---- starting and stopping
+ServerP startServer(const ServerP &s, const std::string &host, int port, std::string &error) {
+	if (s->running) {
+		error = "the server is running already";
+		return nullptr;
+	}
+	int bound = 0;
+	int fd = net::listen_tcp(host, port, 1024, true, error, bound, s->family);
+	if (fd < 0)
+		return nullptr;
+	s->lfd = fd;
+	s->port = bound;
+	s->stopping = false;
+	s->running = true;
+#ifndef _WIN32
+	if (s->wake[0] < 0 && ::pipe(s->wake) == 0) {
+		net::set_nonblocking(s->wake[0]);
+		net::set_nonblocking(s->wake[1]);
+	}
+#endif
+	concSpawn([s] {
+		try {
+			for (;;) {
+				bool closed = false;
+				std::string err;
+				auto c = net::accept_on(s->lfd, s->stopping, closed, err);
+				if (!c) {
+					if (closed || s->stopping) {
+						if (getenv("YHTTP_DEBUG")) fprintf(stderr, "[Http] accept loop ends: closed=%d stopping=%d err=%s\n", (int)closed, (int)s->stopping.load(), err.c_str());
+						break;
+					}
+					concWaitFdFor(s->wake[0], false, 0.05, 0, 0); // out of descriptors: a short pause
+					continue;
+				}
+				std::shared_ptr<net::Conn> cp(std::move(c));
+				concSpawn([s, cp] {
+					try {
+						serveConn(s, cp);
+					} catch (...) { // a cancel at the end of the program
+					}
+				});
+			}
+		} catch (...) {
+			if (getenv("YHTTP_DEBUG")) fprintf(stderr, "[Http] accept loop: exception\n");
+		}
+		s->running = false;
+#ifndef _WIN32
+		if (s->wake[1] >= 0) {
+			char b = 1;
+			(void)!::write(s->wake[1], &b, 1); // wakes a listen() that waits
+		}
+#endif
+	});
+	return s;
+}
+void stopServer(const ServerP &s, double grace) {
+	if (s->lfd < 0 && !s->running)
+		return;
+	s->stopping = true;
+	if (s->lfd >= 0)
+#ifdef _WIN32
+		shutdown(s->lfd, SD_BOTH);
+#else
+		::shutdown(s->lfd, SHUT_RDWR);
+#endif
+	wsCloseAll(*s);
+	auto until = after(grace);
+	bool forced = false;
+	for (;;) {
+		{
+			std::lock_guard<std::mutex> lk(s->mu);
+			for (ConnRec *r : s->conns)
+				if (!r->busy || forced)
+					r->c->shutdown_read(); // an idle connection ends now; a busy one finishes its request first
+		}
+		if (s->nconn.load() == 0)
+			break;
+		if (!forced && clk::now() > until)
+			forced = true;
+		if (forced && clk::now() > until + std::chrono::seconds(2))
+			break;
+		int fd = s->wake[0] >= 0 ? s->wake[0] : s->lfd;
+		if (fd < 0 || concWaitFdFor(fd, false, 0.002, 0, 0) < 0)
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+	}
+	s->running = false;
+	if (s->lfd >= 0) {
+		net::close_fd(s->lfd);
+		s->lfd = -1;
+	}
+	if (s->wake[1] >= 0) {
+		char b = 1;
+#ifndef _WIN32
+		(void)!::write(s->wake[1], &b, 1);
+#endif
+	}
+}
+
+// ---- the classes
+static const std::string TEXT = "text/plain; charset=utf-8";
 void registerServer(Module &m) {
-	Class &Q = m.cls("Request", "What a server handler receives. Fields: method (an Http.Method), path, target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), matches (list of the groups of a regular-expression route), form (dict of the text fields of a multipart form), files (dict from field name to FormItem), is_multipart, ranges (list of [first, last] of a Range header), remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).");
+	Class &Q = m.cls("Request", "What a server handler receives. Fields: method (an Http.Method, or the str of an unknown verb), path (decoded), target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route; \"*\" for the rest of a /dir/* route), cookies (dict), matches (list of the groups of a regular-expression route), form (dict of the text fields of a urlencoded or multipart form), files (dict from field name to FormItem), is_multipart, ranges, remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).");
 	requestClass = &Q;
 	Q.method("header", {{"name", "str"}, {"fallback?", "str"}}, "str", "One request header, by name in any case; fallback (default \"\") when it is absent.", [](Args &a) {
 		auto &items = static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items;
@@ -409,19 +908,35 @@ void registerServer(Module &m) {
 	Q.method("has_header", {{"name", "str"}}, "bool", "True when the request has this header (name in any case).", [](Args &a) {
 		return Value::Bool(static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items.count(Value::String(lowerStr(a.s(0)))) > 0);
 	});
-	Q.method("bytes", {}, "list[int]", "The body as bytes.", [](Args &a) { return bytesValue(a.self()->fields["body"].asString()); });
+	Q.method("bytes", {}, "bytes", "The body as bytes.", [](Args &a) { return bytesOrStr(a.self()->fields["body"].asString()); });
+	Q.method("json", {}, "any", "The body parsed as JSON (a ValueError for text that is not JSON).", [](Args &a) { return jsonParse(a.self()->fields["body"].asString(), a.line, a.col); });
 
-	Class &P = m.cls("ServerResponse", "The answer a server handler fills in. Fields you may change: status (int, default 200), body (str or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_header, set_redirect, set_file, set_stream, set_events. In log and error functions it shows the answer as it stands.");
+	Class &P = m.cls("ServerResponse", "The answer a server handler fills in. Fields you may change: status (int, default 200), body (str, bytes or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_json, set_header, set_cookie, set_redirect, set_file, set_stream, set_events.");
 	serverResponseClass = &P;
-	auto clearBody = [](InstanceObject *o) { o->fields.erase(HIDDEN_FILE); o->fields.erase(HIDDEN_STREAM); o->fields.erase(HIDDEN_EVENTS); };
-	P.method("set_content", {{"body", "str | list[int]"}, {"content_type?", "str"}}, "None", "Set the body and its content type (default \"text/plain; charset=utf-8\"). For JSON use \"application/json\".", [clearBody](Args &a) {
+	auto clearBody = [](InstanceObject *o) {
+		o->fields.erase(H_FILE);
+		o->fields.erase(H_STREAM);
+		o->fields.erase(H_EVENTS);
+	};
+	P.method("set_content", {{"body", "str | bytes | list[int]"}, {"content_type?", "str"}}, "None", "Set the body and its content type (default \"text/plain; charset=utf-8\").", [clearBody](Args &a) {
 		auto &f = a.self()->fields;
 		clearBody(a.self());
 		f["body"] = a.v(0);
-		f["content_type"] = Value::String(a.has(1) ? a.s(1) : "text/plain; charset=utf-8");
+		f["content_type"] = Value::String(a.has(1) ? a.s(1) : TEXT);
 		return Value::None();
 	});
-	P.method("set_header", {{"name", "str"}, {"value", "str"}}, "None", "Set one header, replacing the same name.", [](Args &a) {
+	P.method("set_json", {{"value", "json"}, {"status?", "int"}}, "None", "Answer with a value as JSON text (content type application/json) and, when given, this status.", [clearBody](Args &a) {
+		auto &f = a.self()->fields;
+		clearBody(a.self());
+		f["body"] = Value::String(jsonStringify(a.v(0), a.line, a.col));
+		f["content_type"] = Value::String("application/json");
+		if (a.has(1))
+			f["status"] = a.v(1);
+		return Value::None();
+	});
+	P.method("set_header", {{"name", "str"}, {"value", "str"}}, "None", "Set one header, replacing the same name. A name or value with a line break raises ValueError.", [](Args &a) {
+		if (!validHeaderName(a.s(0)) || !validHeaderValue(a.s(1)))
+			throw ValueError("Http.ServerResponse.set_header: a header name has letters, digits and -_.~!#$%&'*+^`| only, and a value has no line break", a.line, a.col);
 		auto &items = static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items;
 		for (auto it = items.begin(); it != items.end();) {
 			if (it->first.type == ValueType::STRING && lowerStr(it->first.asString()) == lowerStr(a.s(0)))
@@ -432,10 +947,31 @@ void registerServer(Module &m) {
 		items[Value::String(a.s(0))] = a.v(1);
 		return Value::None();
 	});
+	P.method("set_cookie", {{"name", "str"}, {"value", "str"}, {"max_age?", "int"}, {"path?", "str"}, {"http_only?", "bool"}, {"secure?", "bool"}, {"same_site?", "str"}}, "None", "Add a Set-Cookie header. path defaults to \"/\"; same_site is \"Lax\", \"Strict\" or \"None\".", [](Args &a) {
+		std::string n = a.s(0), v = a.s(1), path = a.has(3) ? a.s(3) : "/", ss = a.has(6) ? a.s(6) : "";
+		if (!validHeaderName(n) || v.find_first_of(";\r\n ,\"") != std::string::npos || path.find_first_of(";\r\n") != std::string::npos || ss.find_first_of(";\r\n") != std::string::npos)
+			throw ValueError("Http.ServerResponse.set_cookie: the name must be a token and the value must not hold ; , space, a quote or a line break (use Http.url_encode)", a.line, a.col);
+		std::string line = n + "=" + v + "; Path=" + path;
+		if (a.has(2))
+			line += "; Max-Age=" + std::to_string(a.i(2));
+		if (a.has(4) && a.b(4))
+			line += "; HttpOnly";
+		if (a.has(5) && a.b(5))
+			line += "; Secure";
+		if (!ss.empty())
+			line += "; SameSite=" + ss;
+		auto &f = a.self()->fields;
+		if (!f.count(H_COOKIES))
+			f[H_COOKIES] = Value::List({});
+		static_cast<ListObject *>(f[H_COOKIES].ref.get())->elements.push_back(Value::String(line));
+		return Value::None();
+	});
 	P.method("set_redirect", {{"url", "str"}, {"status?", "int"}}, "None", "Send the client to another url (status default 302).", [clearBody](Args &a) {
 		long long st = a.has(1) ? a.i(1) : 302;
 		if (st < 300 || st > 399)
 			throw ValueError("Http.ServerResponse.set_redirect: status must be from 300 to 399", a.line, a.col);
+		if (!validHeaderValue(a.s(0)))
+			throw ValueError("Http.ServerResponse.set_redirect: the url has a line break", a.line, a.col);
 		auto &f = a.self()->fields;
 		clearBody(a.self());
 		f["status"] = Value::Int(st);
@@ -443,34 +979,33 @@ void registerServer(Module &m) {
 		static_cast<DictObject *>(f["headers"].ref.get())->items[Value::String("Location")] = a.v(0);
 		return Value::None();
 	});
-	P.method("set_file", {{"path", "str"}, {"content_type?", "str"}}, "None", "Answer with the content of a file, sent without loading it into the program. The content type comes from the extension unless given.", [clearBody](Args &a) {
+	P.method("set_file", {{"path", "str"}, {"content_type?", "str"}}, "None", "Answer with the content of a file, sent in pieces without loading it into the program (Range and ETag are served). The content type comes from the extension unless given.", [clearBody](Args &a) {
 		auto &f = a.self()->fields;
 		clearBody(a.self());
-		f[HIDDEN_FILE] = a.v(0);
-		f[HIDDEN_FILE_TYPE] = a.has(1) ? a.v(1) : Value::String("");
+		f[H_FILE] = a.v(0);
+		f[H_FILE_TYPE] = a.has(1) ? a.v(1) : Value::String("");
 		return Value::None();
 	});
-	P.method("set_stream", {{"next", "function"}, {"content_type?", "str"}}, "None", "Answer with a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or \"\" ends the body. The pieces are sent as they are made.", [clearBody](Args &a) {
+	P.method("set_stream", {{"next", "function"}, {"content_type?", "str"}}, "None", "Answer with a body made piece by piece (chunked): next() is called again and again and returns a str, bytes or list[int]; None or \"\" ends the body. A piece is sent when it is made; the connection's task waits meanwhile, so other requests are served.", [clearBody](Args &a) {
 		auto &f = a.self()->fields;
 		clearBody(a.self());
-		f[HIDDEN_STREAM] = a.v(0);
+		f[H_STREAM] = a.v(0);
 		f["content_type"] = Value::String(a.has(1) ? a.s(1) : "application/octet-stream");
 		return Value::None();
 	});
 	P.method("set_events", {{"next", "function"}}, "None", "Answer with a stream of server-sent events: next() returns the next ServerEvent (or the text of one), or None to end the stream.", [clearBody](Args &a) {
 		auto &f = a.self()->fields;
 		clearBody(a.self());
-		f[HIDDEN_STREAM] = a.v(0);
-		f[HIDDEN_EVENTS] = Value::Bool(true);
+		f[H_STREAM] = a.v(0);
+		f[H_EVENTS] = Value::Bool(true);
 		f["content_type"] = Value::String("text/event-stream");
-		static_cast<DictObject *>(f["headers"].ref.get())->items[Value::String("Cache-Control")] = Value::String("no-cache");
 		return Value::None();
 	});
 
-	Class &S = m.cls("Server", "An HTTP or HTTPS server. Handlers are y-- functions handler(request, response): they read the Request and fill in the ServerResponse (status, body, content_type, headers, or one of its methods). They run on the program's thread, one at a time, so they may use any variable. An error in a handler is printed and the client gets a 500; the server goes on. The server stops, and its thread ends, when the last reference to it dies, or with close().");
+	Class &S = m.cls("Server", "An HTTP or HTTPS server. Handlers are y-- functions handler(request, response). Every connection is a y-- task (keep-alive loop inside), so in a native program every worker serves requests and a handler may use tasks, channels and the other libraries. A handler that fails gives the client a 500; the server goes on. The server stops when the last reference dies, or with stop().");
 	S.resource([](void *p) {
 		auto *sp = static_cast<ServerP *>(p);
-		stopServer(*sp);
+		stopServer(*sp, 0.5);
 		delete sp;
 	});
 	S.ctor({{"cert_pem?", "str"}, {"key_pem?", "str"}, {"client_ca_pem?", "str"}, {"key_password?", "str"}}, "A plain HTTP server; with a certificate and its private key as PEM text (see the Crypto library) an HTTPS server. With client_ca_pem every client must show a certificate signed by that authority (mutual TLS). key_password opens an encrypted key.", [](Args &a) -> void * {
@@ -478,328 +1013,121 @@ void registerServer(Module &m) {
 		if (a.has(0) != a.has(1) || (a.has(2) && !a.has(0)) || (a.has(3) && !a.has(0)))
 			throw ArgumentError("Http.Server: give cert_pem and key_pem together (client_ca_pem and key_password only with them), or nothing", a.line, a.col);
 		if (a.has(0)) {
-			std::string cp = a.s(0), kp = a.s(1), ca = a.has(2) ? a.s(2) : "", pw = a.has(3) ? a.s(3) : "";
-			BIO *cb = BIO_new_mem_buf(cp.data(), (int)cp.size()), *kb = BIO_new_mem_buf(kp.data(), (int)kp.size());
-			X509 *cert = PEM_read_bio_X509(cb, nullptr, nullptr, nullptr);
-			EVP_PKEY *key = PEM_read_bio_PrivateKey(kb, nullptr, pw.empty() ? static_cast<pem_password_cb *>([](char *, int, int, void *) { return 0; }) : nullptr, pw.empty() ? nullptr : (void *)pw.c_str());
-			BIO_free(cb);
-			BIO_free(kb);
-			X509_STORE *clients = a.has(2) ? storeFromPem(ca) : nullptr;
-			bool badCa = a.has(2) && !clients;
-			if (clients)
-				X509_STORE_free(clients);
-			bool match = cert && key && X509_check_private_key(cert, key) == 1;
-			X509_free(cert);
-			EVP_PKEY_free(key);
-			ERR_clear_error();
-			bool bad = !cert || !key || badCa || !match;
-			if (!bad) {
-				httplib::SSLServer::PemMemory pem{cp.c_str(), cp.size(), kp.c_str(), kp.size(), ca.empty() ? nullptr : ca.c_str(), ca.size(), pw.empty() ? nullptr : pw.c_str()};
-				s->svr.reset(new httplib::SSLServer(pem));
-			}
-			if (bad || !s->svr->is_valid())
-				throw ValueError(std::string("Http.Server: ") + (!cert ? "cert_pem is not a certificate in PEM form" : !key ? "key_pem is not a private key in PEM form (an encrypted key needs key_password)" : badCa ? "client_ca_pem holds no certificate in PEM form" : !match ? "the key does not belong to the certificate" : "the certificate and key were not accepted"), a.line, a.col);
+			std::string err;
+			s->ctx = net::make_server_ctx(a.s(0), a.s(1), a.has(2) ? a.s(2) : "", a.has(3) ? a.s(3) : "", 0, 0, err);
+			if (!s->ctx)
+				throw ValueError("Http.Server: " + err, a.line, a.col);
 			s->tls = true;
-		} else
-			s->svr.reset(new httplib::Server);
+		}
 		return new ServerP(s);
 	});
 	auto self = [](Args &a) { return *a.handle<ServerP>(); };
-
-	// the handler of a route: it fills in a ServerResponse
-	auto route = [self](Args &a, const std::string &verb, const Value &pattern, const Value &fn) {
+	auto route = [self](Args &a, const std::string &verb, size_t pi, size_t fi) {
 		ServerP s = self(a);
-		size_t idx = addFn(s, fn);
-		auto h = [s, idx](const httplib::Request &req, httplib::Response &res) { // on a worker thread: no y-- value is touched here
-			Out o;
-			bool ok = runOnProgram(s, idx, "the handler of " + req.method + " " + req.path, req, Reply(), {}, false, o);
-			if (!ok) {
-				bool stopped = !s->accepting;
-				res.status = stopped ? 503 : 504;
-				res.set_header("Connection", "close");
-				res.set_content(stopped ? "The server was stopped" : "The program did not handle the request in 60 s (is it calling handle() or listen()?)", "text/plain; charset=utf-8");
-				return;
-			}
-			applyReply(s, o.reply, res);
-		};
-		const std::string pat = pattern.asString();
-		if (verb == "GET") s->svr->Get(pat, h);
-		else if (verb == "POST") s->svr->Post(pat, h);
-		else if (verb == "PUT") s->svr->Put(pat, h);
-		else if (verb == "PATCH") s->svr->Patch(pat, h);
-		else if (verb == "DELETE") s->svr->Delete(pat, h);
-		else if (verb == "OPTIONS") s->svr->Options(pat, h);
-		else
-			throw ValueError("Http.Server.route: cannot route " + verb + " (use GET, POST, PUT, PATCH, DELETE or OPTIONS)", a.line, a.col);
+		if (s->running)
+			throw ValueError("Http.Server: routes are added before the server starts", a.line, a.col);
+		addRoute(*s, verb, a.s(pi), a.v(fi), false, a.line, a.col);
 		return Value::None();
 	};
-	S.method("route", {{"method", "Method"}, {"pattern", "str"}, {"handler", "function"}}, "None", "Answer requests of one method whose path matches pattern with handler(request, response). A part \":name\" matches one path segment and arrives in request.params; a pattern with regular-expression syntax gives request.matches. GET, POST, PUT, PATCH, DELETE and OPTIONS can be routed (a GET route also answers HEAD).", [route](Args &a) {
-		return route(a, methodOf(a.v(0), "Http.Server.route", a.line, a.col), a.v(1), a.v(2));
-	});
-	for (const auto &verb : std::vector<std::pair<const char *, const char *>>{{"get", "GET"}, {"post", "POST"}, {"put", "PUT"}, {"patch", "PATCH"}, {"remove", "DELETE"}, {"options", "OPTIONS"}}) {
-		std::string v = verb.second;
-		S.method(verb.first, {{"pattern", "str"}, {"handler", "function"}}, "None", std::string("route(Method.") + verb.second + ", pattern, handler).", [route, v](Args &a) { return route(a, v, a.v(0), a.v(1)); });
+	for (const char *verb : {"get", "post", "put", "patch", "options", "head"}) {
+		std::string V = upperStr(verb);
+		S.method(verb, {{"pattern", "str"}, {"handler", "function"}}, "None", "Route " + V + " requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).", [route, V](Args &a) { return route(a, V, 0, 1); });
 	}
-
-	// before_routing, before_handler: they may take the request over
-	auto gate = [&S, self](const char *name, const char *doc, bool pre) {
-		std::string n = name;
-		S.method(name, {{"handler", "function"}}, "None", doc, [n, pre, self](Args &a) {
-			ServerP s = self(a);
-			bool first;
-			hookSlot(s, n, a.v(0), first);
-			if (!first)
-				return Value::None();
-			size_t idx = s->hooks[n];
-			auto h = [s, n, idx](const httplib::Request &req, httplib::Response &res) {
-				Out o;
-				bool ok = runOnProgram(s, idx, "the " + n + " function", req, Reply(), {}, true, o);
-				if (!ok)
-					return httplib::Server::HandlerResponse::Unhandled;
-				if (o.code == 1) {
-					applyReply(s, o.reply, res);
-					return httplib::Server::HandlerResponse::Handled;
-				}
-				for (const auto &kv : o.reply.headers) // an unhandled request keeps the headers the function added
-					res.set_header(kv.first, kv.second);
-				return httplib::Server::HandlerResponse::Unhandled;
-			};
-			if (pre)
-				s->svr->set_pre_routing_handler(h);
-			else
-				s->svr->set_pre_request_handler(h);
-			return Value::None();
-		});
-	};
-	gate("before_routing", "Run handler(request, response) for every request before a route is looked up (for login checks, CORS, redirects). Return HookResult.HANDLED after filling in the response, or HookResult.UNHANDLED (or None) to let the request go on; headers set on the response are kept then.", true);
-	gate("before_handler", "Like before_routing, but it runs only when a route matched, just before its handler.", false);
-
-	// after_routing, on_error, on_file_request: they change an answer that exists
-	auto adjust = [&S, self](const char *name, const char *doc, int kind) {
-		std::string n = name;
-		S.method(name, {{"handler", "function"}}, "None", doc, [n, kind, self](Args &a) {
-			ServerP s = self(a);
-			bool first;
-			hookSlot(s, n, a.v(0), first);
-			if (!first)
-				return Value::None();
-			size_t idx = s->hooks[n];
-			auto h = [s, n, idx](const httplib::Request &req, httplib::Response &res) {
-				Out o;
-				bool ok = runOnProgram(s, idx, "the " + n + " function", req, seedOf(res), {}, false, o);
-				if (ok)
-					applyReply(s, o.reply, res);
-			};
-			if (kind == 0)
-				s->svr->set_error_handler(h);
-			else if (kind == 1)
-				s->svr->set_post_routing_handler(h);
-			else
-				s->svr->set_file_request_handler(h);
-			return Value::None();
-		});
-	};
-	adjust("on_error", "Run handler(request, response) for every answer with status 400 or more (no route, a failed handler, a too large body); response shows the plain answer, change its body to send another page.", 0);
-	adjust("after_routing", "Run handler(request, response) after the handler of every request; response is the answer about to be sent, add headers or change it.", 1);
-	adjust("on_file_request", "Run handler(request, response) when a file of a mounted folder is sent (for example to add Cache-Control).", 2);
-
-	auto logger = [&S, self](const char *name, const char *doc, bool pre) {
-		std::string n = name;
-		S.method(name, {{"handler", "function"}}, "None", doc, [n, pre, self](Args &a) {
-			ServerP s = self(a);
-			bool first;
-			hookSlot(s, n, a.v(0), first);
-			if (!first)
-				return Value::None();
-			size_t idx = s->hooks[n];
-			auto h = [s, n, idx](const httplib::Request &req, const httplib::Response &res) {
-				Out o;
-				runOnProgram(s, idx, "the " + n + " function", req, seedOf(res), {}, false, o);
-			};
-			if (pre)
-				s->svr->set_pre_compression_logger(h);
-			else
-				s->svr->set_logger(h);
-			return Value::None();
-		});
-	};
-	logger("on_log", "Run handler(request, response) after every answered request, for an access log (changes to response are ignored).", false);
-	logger("on_log_uncompressed", "Like on_log, but it runs before the answer is compressed.", true);
-	S.method("on_exception", {{"handler", "function"}}, "None", "Run handler(request, response, message) when a handler or hook raises an error, instead of the plain 500 page: fill in response. The error is printed too.", [self](Args &a) {
-		bool first;
-		hookSlot(self(a), "on_exception", a.v(0), first);
-		return Value::None();
-	});
-	S.method("on_network_error", {{"handler", "function"}}, "None", "Run handler(message) when a connection fails below HTTP (a broken read, a bad TLS handshake).", [self](Args &a) {
+	S.method("remove", {{"pattern", "str"}, {"handler", "function"}}, "None", "Route DELETE requests (delete is a keyword).", [route](Args &a) { return route(a, "DELETE", 0, 1); });
+	S.method("route", {{"method", "Method | str"}, {"pattern", "str"}, {"handler", "function"}}, "None", "Route any method (an Http.Method member or a str such as \"PROPFIND\").", [route](Args &a) { return route(a, methodOf(a.v(0), "Http.Server.route", a.line, a.col), 1, 2); });
+	S.method("mount", {{"prefix", "str"}, {"dir", "str"}}, "None", "Serve the files of a folder under a url prefix (GET and HEAD; index.html for a folder; Range and ETag). A path that leaves the folder (\"..\", a symbolic link out of it) is never served.", [self](Args &a) {
 		ServerP s = self(a);
-		bool first;
-		size_t idx = hookSlot(s, "on_network_error", a.v(0), first);
-		if (first)
-			s->svr->set_error_logger([s, idx](const httplib::Error &err, const httplib::Request *) {
-				std::string why = httplib::to_string(err);
-				postProgram([s, idx, why] {
-					try {
-						(*callFn)(s->fns[idx], {Value::String(why)}, 0, 0);
-					} catch (const LangError &e) {
-						fprintf(stderr, "[Http] the on_network_error function failed: %s: %s\n", e.type.c_str(), e.message.c_str());
-					}
-				});
-			});
+		if (a.s(0).empty() || a.s(0)[0] != '/')
+			throw ValueError("Http.Server.mount: the prefix starts with \"/\"", a.line, a.col);
+		std::error_code ec;
+		if (!fs::is_directory(a.s(1), ec))
+			throw ValueError("Http.Server.mount: '" + a.s(1) + "' is not a folder", a.line, a.col);
+		std::string pre = a.s(0);
+		while (pre.size() > 1 && pre.back() == '/')
+			pre.pop_back();
+		s->mounts.push_back({pre, a.s(1)});
 		return Value::None();
 	});
-	S.method("on_expect_continue", {{"handler", "function"}}, "None", "Run handler(request) when a client asks \"Expect: 100-continue\" before it sends a large body. Return the status: Status.CONTINUE to accept the body, or for example Status.EXPECTATION_FAILED or Status.PAYLOAD_TOO_LARGE to refuse.", [self](Args &a) {
-		ServerP s = self(a);
-		bool first;
-		size_t idx = hookSlot(s, "on_expect_continue", a.v(0), first);
-		if (first)
-			s->svr->set_expect_100_continue_handler([s, idx](const httplib::Request &req, httplib::Response &res) {
-				auto copy = std::make_shared<httplib::Request>(req);
-				PeerInfo peer = peerOf(req);
-				long long code = 100;
-				bool ok = onProgram<long long>([s, idx, copy, peer] {
-					try {
-						Value v = (*callFn)(s->fns[idx], {requestValue(*copy, peer)}, 0, 0);
-						return v.type == ValueType::INT && v.asInt() >= 100 && v.asInt() <= 599 ? v.asInt() : 100LL;
-					} catch (const LangError &e) {
-						fprintf(stderr, "[Http] the on_expect_continue function failed: %s: %s\n", e.type.c_str(), e.message.c_str());
-						return 500LL;
-					}
-				}, code);
-				if (ok && code != 100 && code != 417)
-					res.status = (int)code; // any other status is the answer: the library sends the response as it stands
-				return ok ? (int)code : 100;
-			});
+	for (const char *hook : {"before_routing", "before_handler", "after_routing", "on_error", "on_exception", "on_log"}) {
+		std::string n = hook;
+		std::string doc = n == "before_routing" || n == "before_handler" ? "A function (request, response) called " + std::string(n == "before_routing" ? "before the route is looked up" : "before the route's handler") + " (middleware). It returns Http.HookResult.HANDLED when it filled the response in; then nothing else runs for the request."
+			: n == "on_exception" ? "A function (request, response, error_text) that builds the page when a handler failed (status 500 to start with)."
+			: n == "on_error" ? "A function (request, response) that may change an answer with a status of 400 or more and no body."
+			: n == "after_routing" ? "A function (request, response) that may change the answer after the handler."
+			: "A function (request, response) called after the answer was sent; it only looks.";
+		S.method(hook, {{"handler", "function"}}, "None", doc, [self, n](Args &a) {
+			self(a)->hooks[n] = keep(a.v(0));
+			return Value::None();
+		});
+	}
+	S.method("use", {{"middleware", "function"}}, "None", "Alias of before_handler: a middleware (request, response) that returns Http.HookResult.HANDLED to answer by itself.", [self](Args &a) {
+		self(a)->hooks["before_handler"] = keep(a.v(0));
 		return Value::None();
 	});
-
-	S.method("mount", {{"url_prefix", "str"}, {"folder", "str"}, {"headers?", "dict"}}, "None", "Serve the files of a folder under a url prefix (\"/\" for the whole site). headers are added to every file's answer.", [self](Args &a) {
-		httplib::Headers h;
-		if (a.has(2))
-			for (const auto &kv : pairsOf(a.v(2), "Http.Server.mount: headers", a.line, a.col))
-				h.emplace(kv.first, kv.second);
-		if (!self(a)->svr->set_mount_point(a.s(0), a.s(1), h))
-			throw FileNotFoundError("Http.Server.mount: '" + a.s(1) + "' is not a folder", a.line, a.col);
-		return Value::None();
-	});
-	S.method("unmount", {{"url_prefix", "str"}}, "bool", "Stop serving a mounted folder. False when nothing was mounted there.", [self](Args &a) { return Value::Bool(self(a)->svr->remove_mount_point(a.s(0))); });
-	S.method("set_mime_type", {{"extension", "str"}, {"content_type", "str"}}, "None", "The content type for files with an extension (without the dot), for example (\"wasm\", \"application/wasm\").", [self](Args &a) {
-		self(a)->svr->set_file_extension_and_mimetype_mapping(a.s(0), a.s(1));
-		return Value::None();
-	});
-	S.method("set_default_mime_type", {{"content_type", "str"}}, "None", "The content type for files with an unknown extension (default application/octet-stream).", [self](Args &a) {
-		self(a)->svr->set_default_file_mimetype(a.s(0));
-		return Value::None();
-	});
-	S.method("set_default_headers", {{"headers", "dict"}}, "None", "Headers added to every answer.", [self](Args &a) {
-		httplib::Headers h;
-		for (const auto &kv : pairsOf(a.v(0), "Http.Server.set_default_headers", a.line, a.col))
-			h.emplace(kv.first, kv.second);
-		self(a)->svr->set_default_headers(h);
-		return Value::None();
-	});
-	S.method("set_max_body", {{"bytes", "int"}}, "None", "Refuse request bodies larger than this with status 413.", [self](Args &a) {
-		if (a.i(0) < 0)
-			throw ValueError("Http.Server.set_max_body: bytes must not be negative", a.line, a.col);
-		self(a)->svr->set_payload_max_length((size_t)a.i(0));
-		return Value::None();
-	});
-	S.method("set_keep_alive", {{"max_requests", "int"}, {"idle_seconds", "int"}}, "None", "How many requests one connection may carry, and how long it may stay idle between them.", [self](Args &a) {
-		if (a.i(0) < 1 || a.i(1) < 1)
-			throw ValueError("Http.Server.set_keep_alive: both values must be at least 1", a.line, a.col);
-		self(a)->svr->set_keep_alive_max_count((size_t)a.i(0));
-		self(a)->svr->set_keep_alive_timeout((time_t)a.i(1));
-		return Value::None();
-	});
-	auto timeoutSetter = [&S, self](const char *name, const char *doc, int which) {
-		S.method(name, {{"seconds", "float"}}, "None", doc, [self, which, name](Args &a) {
-			if (a.f(0) <= 0)
-				throw ValueError(std::string("Http.Server.") + name + ": the seconds must be greater than 0", a.line, a.col);
-			time_t sec = (time_t)a.f(0), usec = (time_t)((a.f(0) - (double)sec) * 1e6);
-			if (which == 0)
-				self(a)->svr->set_read_timeout(sec, usec);
-			else if (which == 1)
-				self(a)->svr->set_write_timeout(sec, usec);
-			else
-				self(a)->svr->set_idle_interval(sec, usec);
+	auto cfg = [&](const char *name, const char *type, const char *doc, std::function<void(ServerState &, Args &)> f) {
+		S.method(name, {{"value", type}}, "None", doc, [self, f](Args &a) {
+			f(*self(a), a);
 			return Value::None();
 		});
 	};
-	timeoutSetter("set_read_timeout", "How long the server waits for a client to send.", 0);
-	timeoutSetter("set_write_timeout", "How long the server waits for a client to take data.", 1);
-	timeoutSetter("set_idle_interval", "How long between the checks of an idle connection.", 2);
-	S.method("set_no_delay", {{"on", "bool"}}, "None", "Send small pieces at once instead of collecting them (TCP_NODELAY).", [self](Args &a) {
-		self(a)->svr->set_tcp_nodelay(a.b(0));
-		return Value::None();
-	});
-	S.method("set_family", {{"family", "Family"}}, "None", "Listen with IPv4 or IPv6 (default: either, as the host address says).", [self](Args &a) {
-		self(a)->svr->set_address_family(a.i(0) == 4 ? AF_INET : a.i(0) == 6 ? AF_INET6 : AF_UNSPEC);
-		return Value::None();
-	});
-	S.method("set_ipv6_only", {{"on", "bool"}}, "None", "With true an IPv6 server does not also take IPv4 clients.", [self](Args &a) {
-		self(a)->svr->set_ipv6_v6only(a.b(0));
-		return Value::None();
-	});
-	S.method("set_trusted_proxies", {{"addresses", "list[str]"}}, "None", "Addresses of reverse proxies in front of the server: for requests from them, request.remote_addr is the client named in X-Forwarded-For.", [self](Args &a) {
-		self(a)->svr->set_trusted_proxies(strsOf(a.v(0)));
-		return Value::None();
-	});
-	S.method("set_workers", {{"count", "int"}}, "None", "How many connections the server serves at the same time (each waits for the program in turn). Call before start.", [self](Args &a) {
-		if (a.i(0) < 1 || a.i(0) > 1024)
-			throw ValueError("Http.Server.set_workers: count must be from 1 to 1024", a.line, a.col);
-		size_t n = (size_t)a.i(0);
-		self(a)->svr->new_task_queue = [n] { return new httplib::ThreadPool(n); };
-		return Value::None();
-	});
-	S.method("set_tls_versions", {{"lowest", "TlsVersion"}, {"highest?", "TlsVersion"}}, "None", "Allow only TLS versions from lowest to highest (default: 1.2 and up). HTTPS servers only.", [self](Args &a) {
-		auto *ssl = dynamic_cast<httplib::SSLServer *>(self(a)->svr.get());
-		if (!ssl)
-			throw ValueError("Http.Server.set_tls_versions: this is not an HTTPS server", a.line, a.col);
-		if (a.has(1) && a.i(1) < a.i(0))
-			throw ValueError("Http.Server.set_tls_versions: highest is lower than lowest", a.line, a.col);
-		SSL_CTX_set_min_proto_version(static_cast<SSL_CTX *>(ssl->tls_context()), (int)a.i(0));
-		SSL_CTX_set_max_proto_version(static_cast<SSL_CTX *>(ssl->tls_context()), a.has(1) ? (int)a.i(1) : 0);
-		return Value::None();
-	});
-	S.method("update_certificates", {{"cert_pem", "str"}, {"key_pem", "str"}, {"client_ca_pem?", "str"}, {"key_password?", "str"}}, "None", "Replace the certificate of a running HTTPS server; new connections use it.", [self](Args &a) {
-		auto *ssl = dynamic_cast<httplib::SSLServer *>(self(a)->svr.get());
-		if (!ssl)
-			throw ValueError("Http.Server.update_certificates: this is not an HTTPS server", a.line, a.col);
-		std::string cp = a.s(0), kp = a.s(1), ca = a.has(2) ? a.s(2) : "", pw = a.has(3) ? a.s(3) : "";
-		if (!ssl->update_certs_pem(cp.c_str(), kp.c_str(), a.has(2) ? ca.c_str() : nullptr, a.has(3) ? pw.c_str() : nullptr)) {
-			ERR_clear_error();
-			throw ValueError("Http.Server.update_certificates: the certificate, key or authority was not accepted", a.line, a.col);
+	cfg("set_max_body", "int", "The largest request body in bytes (default 8 MiB). A bigger one is answered with 413.", [](ServerState &s, Args &a) { s.maxBody = (size_t)std::max(0LL, a.i(0)); });
+	cfg("set_max_header", "int", "The largest request head (request line and headers) in bytes (default 16 KiB); a bigger one is answered with 431.", [](ServerState &s, Args &a) { s.maxHeader = (size_t)std::max(256LL, a.i(0)); });
+	cfg("set_max_connections", "int", "The most connections at the same time (default 10000); one more is answered with 503 and closed.", [](ServerState &s, Args &a) { s.maxConnections = (size_t)std::max(1LL, a.i(0)); });
+	cfg("set_keep_alive", "float", "Seconds an idle keep-alive connection is kept (default 5).", [](ServerState &s, Args &a) { s.keepAlive = a.f(0); });
+	cfg("set_header_timeout", "float", "Seconds a client has to send a whole request head (default 10); a slow one gets 408.", [](ServerState &s, Args &a) { s.headerTimeout = a.f(0); });
+	cfg("set_read_timeout", "float", "Seconds the server waits for the next piece of a request body (default 30).", [](ServerState &s, Args &a) { s.readTimeout = a.f(0); });
+	cfg("set_write_timeout", "float", "Seconds one write may wait for a slow client (default 30).", [](ServerState &s, Args &a) { s.writeTimeout = a.f(0); });
+	cfg("set_max_requests", "int", "Requests served on one connection before it is closed (default 1000).", [](ServerState &s, Args &a) { s.maxRequests = (size_t)std::max(1LL, a.i(0)); });
+	cfg("set_family", "Family", "Http.Family.IPV4, IPV6 or ANY (default) for the listening socket.", [](ServerState &s, Args &a) { s.family = a.i(0) == 4 ? 4 : a.i(0) == 6 ? 6 : 0; });
+	cfg("set_default_headers", "dict", "Headers added to every answer that does not set them itself (a dict from str to str).", [](ServerState &s, Args &a) {
+		s.defaultHeaders.clear();
+		for (const auto &kv : pairsOf(a.v(0), "Http.Server.set_default_headers", a.line, a.col)) {
+			if (!validHeaderName(kv.first) || !validHeaderValue(kv.second))
+				throw ValueError("Http.Server.set_default_headers: bad header '" + kv.first + "'", a.line, a.col);
+			s.defaultHeaders.push_back(kv);
 		}
+	});
+	S.method("set_mime_type", {{"extension", "str"}, {"content_type", "str"}}, "None", "The content type served for files with this extension (\"md\", \"text/markdown\").", [self](Args &a) {
+		self(a)->mimes[lowerStr(a.s(0))] = a.s(1);
 		return Value::None();
 	});
-	S.method("start", {{"host", "str"}, {"port", "int"}}, "int", "Begin to accept connections and return the port (port 0 picks a free one). Requests wait until the program calls handle() or makes a request of its own.", [self](Args &a) {
+	S.method("update_certificates", {{"cert_pem", "str"}, {"key_pem", "str"}, {"key_password?", "str"}}, "None", "Replace the certificate of a running HTTPS server; new connections use it.", [self](Args &a) {
 		ServerP s = self(a);
-		startServer(a, s, "Http.Server.start");
+		if (!s->tls)
+			throw ValueError("Http.Server.update_certificates: this is not an HTTPS server", a.line, a.col);
+		std::string err;
+		if (!net::update_server_cert(*s->ctx, a.s(0), a.s(1), a.has(2) ? a.s(2) : "", err))
+			throw ValueError("Http.Server.update_certificates: " + err, a.line, a.col);
+		return Value::None();
+	});
+	S.method("start", {{"host", "str"}, {"port", "int"}}, "int", "Start serving in the background (the connection tasks run beside the program) and return the port (port 0 picks a free one).", [self](Args &a) {
+		ServerP s = self(a);
+		std::string err;
+		if (!startServer(s, a.s(0), (int)a.i(1), err))
+			throw IOError("Http.Server.start: " + err, a.line, a.col);
 		return Value::Int(s->port);
 	});
-	S.method("handle", {{"wait?", "float"}}, "int", "Run the functions of the requests and events that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.", [self](Args &a) {
-		self(a);
-		return Value::Int(pumpProgram(a.has(0) ? a.f(0) : 0));
-	});
-	S.method("listen", {{"host", "str"}, {"port", "int"}}, "None", "start, then handle requests until a handler calls stop(). Blocks.", [self](Args &a) {
+	S.method("listen", {{"host", "str"}, {"port", "int"}}, "None", "Start serving and wait here until stop() is called (by a handler or another task).", [self](Args &a) {
 		ServerP s = self(a);
-		startServer(a, s, "Http.Server.listen");
-		while (s->serving)
-			pumpProgram(0.05);
-		return Value::None();
-	});
-	S.method("stop", {}, "None", "Stop accepting connections. Safe to call from a handler; listen() then returns.", [self](Args &a) {
-		ServerP s = self(a);
-		s->accepting = false;
-		if (s->serving) { // listen() sees it and returns; the thread is joined when the server is closed
-			s->serving = false;
-			programQueue().sources--;
+		std::string err;
+		if (!startServer(s, a.s(0), (int)a.i(1), err))
+			throw IOError("Http.Server.listen: " + err, a.line, a.col);
+		while (s->running && !s->stopping) {
+			int r = concWaitFdFor(s->wake[0], false, -1, a.line, a.col);
+			if (r < 0)
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
 		}
-		s->svr->stop();
+		if (getenv("YHTTP_DEBUG")) fprintf(stderr, "[Http] listen returns: running=%d stopping=%d\n", (int)s->running.load(), (int)s->stopping.load());
 		return Value::None();
 	});
-	S.method("port", {}, "int", "The port the server listens on (0 before start).", [self](Args &a) { return Value::Int(self(a)->port); });
-	S.method("is_running", {}, "bool", "True between start and stop.", [self](Args &a) { return Value::Bool(self(a)->serving); });
+	S.method("stop", {{"grace?", "float"}}, "None", "Stop gracefully: no new connections, idle connections end now, requests in progress finish (up to grace seconds, default 5; then the rest are cut).", [self](Args &a) {
+		stopServer(self(a), a.has(0) ? a.f(0) : self(a)->grace);
+		return Value::None();
+	});
+	S.method("port", {}, "int", "The port the server listens on (0 before it started).", [self](Args &a) { return Value::Int(self(a)->port); });
+	S.method("is_running", {}, "bool", "True while the server accepts connections.", [self](Args &a) { return Value::Bool(self(a)->running.load()); });
 	S.method("is_tls", {}, "bool", "True for an HTTPS server.", [self](Args &a) { return Value::Bool(self(a)->tls); });
-
+	S.method("connection_count", {}, "int", "The number of open connections.", [self](Args &a) { return Value::Int(self(a)->nconn.load()); });
+	S.method("served", {}, "int", "The number of requests answered so far.", [self](Args &a) { return Value::Int(self(a)->served.load()); });
 	registerWebSocket(m, S);
 }

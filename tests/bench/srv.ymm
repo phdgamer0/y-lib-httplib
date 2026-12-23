@@ -1,0 +1,23 @@
+#mode=strict
+~ The benchmark server: three routes (plain text, a small JSON object, a 100 KB body). PORT is replaced by run.sh.
+import Http
+
+let const BIG: str = "x" * 102400
+
+define function plain(const req: Http.Request, res: Http.ServerResponse) -> None: {
+   res.set_content("hello", "text/plain")
+}
+define function json(const req: Http.Request, res: Http.ServerResponse) -> None: {
+   res.set_content("{\"id\": 7, \"name\": \"ada\", \"ok\": true}", "application/json")
+}
+define function big(const req: Http.Request, res: Http.ServerResponse) -> None: {
+   res.set_content(BIG, "text/plain")
+}
+
+define function main() -> None: {
+   let const server := Http.Server()
+   server.get("/plain", plain)
+   server.get("/json", json)
+   server.get("/big", big)
+   server.listen("127.0.0.1", PORT)
+}

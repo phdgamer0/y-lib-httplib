@@ -1,13 +1,21 @@
-#include "state.hpp"
+// Module setup: enums, plain functions, the small value classes, the helpers the other files use.
+#include "server.hpp"
+#include <boost/version.hpp>
 #include <csignal>
 #include <fstream>
 using namespace ymmlib;
 
-std::thread::id programThread;
+std::unique_ptr<Caller> callFn;
+Module *g_module = nullptr;
 Class *formItemClass = nullptr, *eventClass = nullptr, *certClass = nullptr;
 
-const std::vector<std::pair<std::string, long long>> METHODS = {{"GET", 0}, {"HEAD", 1}, {"POST", 2}, {"PUT", 3}, {"DELETE", 4}, {"PATCH", 5}, {"OPTIONS", 6}, {"CONNECT", 7}, {"TRACE", 8}};
-std::string methodName(long long v) {
+Value callY(const Value &fn, const std::vector<Value> &args) {
+	if (fn.type == ValueType::NATIVE_FUNCTION) // a native program: the function value gives the bridge lock back by itself
+		return static_cast<NativeFunctionObject *>(fn.ref.get())->func(args, 0, 0);
+	return (*callFn)(fn, args, 0, 0);
+}
+static const std::vector<std::pair<std::string, long long>> METHODS = {{"GET", 0}, {"HEAD", 1}, {"POST", 2}, {"PUT", 3}, {"DELETE", 4}, {"PATCH", 5}, {"OPTIONS", 6}, {"CONNECT", 7}, {"TRACE", 8}};
+static std::string methodName(long long v) {
 	for (const auto &m : METHODS)
 		if (m.second == v)
 			return m.first;
@@ -21,7 +29,7 @@ std::string methodOf(const Value &v, const std::string &fn, int l, int c) {
 		return n;
 	}
 	std::string s = upperStr(v.asString());
-	if (s.empty() || s.find_first_of(" \t\r\n") != std::string::npos)
+	if (s.empty() || !validHeaderName(s))
 		throw ValueError(fn + ": '" + v.asString() + "' is not a method name", l, c);
 	return s;
 }
@@ -31,54 +39,7 @@ Value methodValue(const std::string &verb) {
 			return Value::Int(m.second);
 	return Value::String(verb);
 }
-
-static Value invokeY(const Value &fn, const std::vector<Value> &args, bool &good, const char *what) {
-	try {
-		Value v = (*callFn)(fn, args, 0, 0);
-		good = true;
-		return v;
-	} catch (const LangError &e) {
-		fprintf(stderr, "[Http] %s failed: %s: %s\n", what, e.type.c_str(), e.message.c_str());
-		good = false;
-		return Value::None();
-	}
-}
-Value callY(const Value &fn, const std::vector<Value> &args, bool &ok, const char *what) {
-	if (std::this_thread::get_id() == programThread)
-		return invokeY(fn, args, ok, what);
-	struct R {
-		Value v;
-		bool good = false;
-	};
-	R r;
-	// everything is copied into the task: it may still be queued when this call gives up
-	std::function<R()> f = [fn, args, what]() {
-		R x;
-		x.v = invokeY(fn, args, x.good, what);
-		return x;
-	};
-	ok = onProgram<R>(f, r) && r.good;
-	return r.v;
-}
-
-Value headersDict(const httplib::Headers &h) {
-	ValueMap out;
-	for (const auto &kv : h) {
-		Value key = Value::String(lowerStr(kv.first));
-		auto it = out.find(key);
-		out[key] = Value::String(it == out.end() ? kv.second : it->second.asString() + ", " + kv.second); // a repeated header is joined
-	}
-	return Value::Dict(out);
-}
-Value formItemValue(const std::string &name, const std::string &content, const std::string &filename, const std::string &type) {
-	Value v = formItemClass->make(nullptr);
-	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
-	f["name"] = Value::String(name);
-	f["content"] = Value::String(content);
-	f["filename"] = Value::String(filename);
-	f["content_type"] = Value::String(type);
-	return v;
-}
+Value bytesOrStr(const std::string &s) { return bytesBuilt(s); }
 Value eventValue(const std::string &data, const std::string &event, const std::string &id, long long retry) {
 	Value v = eventClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
@@ -110,6 +71,20 @@ std::string eventText(const Value &ev, const std::string &where, int l, int c) {
 	}
 	return out + "\n";
 }
+// JSON through the Json module's public functions (the installed library when there is one, else the built-in): one namespace lookup per process
+static Value jsonCall(const char *fn, const std::vector<Value> &args, int l, int c) {
+	static Value ns;
+	ConcBridgeGuard g;
+	if (ns.type != ValueType::CLASS)
+		ns = callFn->module("Json");
+	auto &sf = static_cast<ClassObject *>(ns.ref.get())->staticFields;
+	auto it = sf.find(fn);
+	if (it == sf.end() || it->second.type != ValueType::NATIVE_FUNCTION)
+		throw ImportError(std::string("Http: the Json module has no function ") + fn, l, c);
+	return static_cast<NativeFunctionObject *>(it->second.ref.get())->func(args, l, c);
+}
+Value jsonParse(const std::string &text, int l, int c) { return jsonCall("parse", {Value::String(text)}, l, c); }
+std::string jsonStringify(const Value &v, int l, int c) { return jsonCall("stringify", {v}, l, c).asString(); }
 
 void registerEnums(Module &m) {
 	std::vector<std::pair<std::string, long long>> methods = METHODS;
@@ -125,67 +100,57 @@ void registerEnums(Module &m) {
 	m.enumeration("HookResult", "What a before_routing or before_handler function returns: HANDLED when it filled in the response, UNHANDLED to let the request go on.", {{"UNHANDLED", 0}, {"HANDLED", 1}});
 	m.enumeration("WebSocketEvent", "What happened on a WebSocket connection (the second argument of a WebSocket handler, and the type of a message).", {{"OPEN", 0}, {"TEXT", 1}, {"BINARY", 2}, {"CLOSE", 3}});
 	m.enumeration("CloseCode", "WebSocket close codes (a code from 3000 to 4999 is also accepted where one is asked).", {{"NORMAL", 1000}, {"GOING_AWAY", 1001}, {"PROTOCOL_ERROR", 1002}, {"UNSUPPORTED_DATA", 1003}, {"NO_STATUS", 1005}, {"ABNORMAL", 1006}, {"INVALID_PAYLOAD", 1007}, {"POLICY_VIOLATION", 1008}, {"MESSAGE_TOO_BIG", 1009}, {"MANDATORY_EXTENSION", 1010}, {"INTERNAL_ERROR", 1011}});
-	m.enumeration("Feature", "What a build of the library can do (see features()).", {{"TLS", 0}, {"GZIP", 1}, {"BROTLI", 2}, {"ZSTD", 3}});
+	m.enumeration("Feature", "What a build of the library can do (see features()).", {{"TLS", 0}, {"GZIP", 1}});
 }
 
-static void registerFunctions(Module &m) {
-	m.fn("url_encode", {{"text", "str"}}, "str", "Percent-encode a text for use inside a url (one path part or one query value).", [](Args &a) { return Value::String(httplib::encode_uri_component(a.s(0))); });
-	m.fn("url_decode", {{"text", "str"}}, "str", "The reverse of url_encode.", [](Args &a) { return Value::String(httplib::decode_uri_component(a.s(0))); });
-	m.fn("path_encode", {{"text", "str"}}, "str", "Percent-encode a whole url path: the \"/\" signs stay.", [](Args &a) { return Value::String(httplib::encode_uri(a.s(0))); });
-	m.fn("path_decode", {{"text", "str"}}, "str", "The reverse of path_encode.", [](Args &a) { return Value::String(httplib::decode_uri(a.s(0))); });
+
+void registerFunctions(Module &m) {
+	m.fn("url_encode", {{"text", "str"}}, "str", "Percent-encode a text for use inside a url (one path part or one query value).", [](Args &a) { return Value::String(urlEncode(a.s(0))); });
+	m.fn("url_decode", {{"text", "str"}}, "str", "The reverse of url_encode (a + is a space).", [](Args &a) { return Value::String(urlDecode(a.s(0), true)); });
+	m.fn("path_encode", {{"text", "str"}}, "str", "Percent-encode a whole url path: the \"/\" signs stay.", [](Args &a) { return Value::String(urlEncode(a.s(0), true)); });
+	m.fn("path_decode", {{"text", "str"}}, "str", "The reverse of path_encode.", [](Args &a) { return Value::String(urlDecode(a.s(0), false)); });
 	m.fn("encode_query", {{"params", "dict"}}, "str", "A dict as the query part of a url: \"a=1&b=x%20y\" (without the question mark). A value that is not a str is written as text.", [](Args &a) {
 		std::string out;
 		for (const auto &kv : pairsOf(a.v(0), "Http.encode_query", a.line, a.col))
-			out += std::string(out.empty() ? "" : "&") + httplib::encode_uri_component(kv.first) + "=" + httplib::encode_uri_component(kv.second);
+			out += std::string(out.empty() ? "" : "&") + urlEncode(kv.first) + "=" + urlEncode(kv.second);
 		return Value::String(out);
 	});
 	m.fn("parse_query", {{"query", "str"}}, "dict", "The reverse of encode_query: \"a=1&b=x%20y\" as {\"a\": \"1\", \"b\": \"x y\"}. A repeated name keeps its first value.", [](Args &a) {
-		httplib::Params p;
 		std::string q = a.s(0);
 		if (!q.empty() && q[0] == '?')
 			q.erase(0, 1);
-		httplib::detail::parse_query_text(q, p);
-		ValueMap out;
-		for (const auto &kv : p)
-			out.emplace(Value::String(kv.first), Value::String(kv.second));
-		return Value::Dict(out);
+		return paramsDict(parseQuery(q));
 	});
-	m.fn("status_text", {{"status", "int"}}, "str", "The standard reason phrase of a status code (\"Not Found\" for 404); \"\" for an unknown code.", [](Args &a) { return Value::String(httplib::status_message((int)a.i(0))); });
-	m.fn("guess_mime_type", {{"path", "str"}}, "str", "The content type for a file name or path by its extension; \"application/octet-stream\" when unknown.", [](Args &a) { return Value::String(httplib::detail::find_content_type(a.s(0), {}, "application/octet-stream")); });
+	m.fn("status_text", {{"status", "int"}}, "str", "The standard reason phrase of a status code (\"Not Found\" for 404); \"\" for an unknown code.", [](Args &a) { return Value::String(reasonOf((int)a.i(0))); });
+	m.fn("guess_mime_type", {{"path", "str"}}, "str", "The content type for a file name or path by its extension; \"application/octet-stream\" when unknown.", [](Args &a) { return Value::String(mimeOf(a.s(0))); });
 	m.fn("range_header", {{"first", "int"}, {"last?", "int"}}, "str", "The value of a Range header for bytes first to last (to the end when last is absent; a negative first means the last -first bytes). Use it as headers {\"Range\": Http.range_header(0, 99)}; the answer has status 206.", [](Args &a) {
 		if (a.has(1) && a.i(1) < a.i(0))
 			throw ValueError("Http.range_header: last is before first", a.line, a.col);
 		return Value::String("bytes=" + (a.i(0) < 0 ? std::to_string(a.i(0)) : std::to_string(a.i(0)) + "-" + (a.has(1) ? std::to_string(a.i(1)) : "")));
 	});
-	m.fn("features", {}, "list[Feature]", "What this build of the library can do: Feature.TLS, and the compressions Feature.GZIP, Feature.BROTLI, Feature.ZSTD that were installed when it was built.", [](Args &) {
+	m.fn("features", {}, "list[Feature]", "What this build of the library can do: Feature.TLS, and Feature.GZIP when zlib was found at build time.", [](Args &) {
 		std::vector<Value> f{Value::Int(0)};
-#ifdef CPPHTTPLIB_ZLIB_SUPPORT
+#ifdef YHTTP_ZLIB
 		f.push_back(Value::Int(1));
-#endif
-#ifdef CPPHTTPLIB_BROTLI_SUPPORT
-		f.push_back(Value::Int(2));
-#endif
-#ifdef CPPHTTPLIB_ZSTD_SUPPORT
-		f.push_back(Value::Int(3));
 #endif
 		return Value::List(f);
 	});
-	m.fn("version", {}, "str", "The version of cpp-httplib this library is built on.", [](Args &) { return Value::String(CPPHTTPLIB_VERSION); });
+	m.fn("version", {}, "str", "The version of Boost.Beast this library is built on.", [](Args &) { return Value::String(std::string("Boost.Beast on Boost ") + BOOST_LIB_VERSION); });
 }
 
 extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std::string> &symbols) {
-	programThread = std::this_thread::get_id();
 #ifndef _WIN32
-	signal(SIGPIPE, SIG_IGN); // a write to a closed TLS connection must be an error, not the end of the program
+	signal(SIGPIPE, SIG_IGN);
 #endif
-	Module m(env, symbols, "Http", "HTTP and HTTPS client and server, WebSocket (cpp-httplib). A server's handlers run on the thread of the program, one at a time.");
+	Module m(env, symbols, "Http", "HTTP and HTTPS client and server, WebSocket, on Boost.Beast and OpenSSL. Every connection is a y-- task: in a native program all workers serve.");
+	g_module = &m;
 	callFn.reset(new Caller(m.caller()));
 	registerEnums(m);
 	registerFunctions(m);
 
 	Class &F = m.cls("FormItem", "One part of a multipart form: the fields name, content (str), filename and content_type. A server's request.files holds them; post_multipart takes a list of them.");
 	formItemClass = &F;
-	F.ctor({{"name", "str"}, {"content", "str | list[int]"}, {"filename?", "str"}, {"content_type?", "str"}}, "A form part. content is a str or bytes; give a filename for a file upload (content_type then defaults to application/octet-stream).", [](Args &a) -> void * {
+	F.ctor({{"name", "str"}, {"content", "str | bytes | list[int]"}, {"filename?", "str"}, {"content_type?", "str"}}, "A form part. content is a str or bytes; give a filename for a file upload (content_type then defaults to application/octet-stream).", [](Args &a) -> void * {
 		bool file = a.has(2);
 		auto &f = a.self()->fields;
 		f["name"] = a.v(0);
@@ -201,9 +166,15 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 		std::string path = a.s(1);
 		size_t slash = path.find_last_of("/\\");
-		return formItemValue(a.s(0), content, slash == std::string::npos ? path : path.substr(slash + 1), a.has(2) ? a.s(2) : "application/octet-stream");
+		FormPart p;
+		p.name = a.s(0);
+		p.content = content;
+		p.filename = slash == std::string::npos ? path : path.substr(slash + 1);
+		p.type = a.has(2) ? a.s(2) : "application/octet-stream";
+		p.file = true;
+		return formItemValue(p);
 	});
-	F.method("bytes", {}, "list[int]", "The content as bytes.", [](Args &a) { return bytesValue(a.self()->fields["content"].asString()); });
+	F.method("bytes", {}, "bytes", "The content as bytes.", [](Args &a) { return bytesOrStr(a.self()->fields["content"].asString()); });
 
 	Class &E = m.cls("ServerEvent", "One server-sent event: the fields data (str), event (the name, \"\" for none), id and retry (milliseconds, 0 for none). Made by the program for set_events, and returned by an EventStream.");
 	eventClass = &E;
