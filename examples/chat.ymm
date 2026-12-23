@@ -1,0 +1,17 @@
+import Http
+
+~ A chat room on WebSocket: every message goes to everybody. Run it, then connect a WebSocket client to ws://127.0.0.1:8080/chat.
+let E = Http.WebSocketEvent
+let server = None
+
+define function room(conn, event, data): {
+    if event === E.TEXT: {
+        for c in server.connections() do: { c.send(data) }
+    }
+}
+
+define function main(): {
+    server = Http.Server()
+    server.websocket("/chat", room)
+    server.listen("127.0.0.1", 8080)
+}

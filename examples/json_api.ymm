@@ -1,0 +1,32 @@
+import Http
+
+~ A small JSON API: GET /items, POST /items, GET /items/:id. The server runs on tasks; the same program calls it as a client.
+let items = []
+
+define function list_items(_req, res): {
+    res.set_json(items)
+}
+define function add_item(req, res): {
+    let item = req.json()
+    item["id"] = length(items) + 1
+    items.append(item)
+    res.set_json(item, 201)
+}
+define function one_item(req, res): {
+    let id = int(req.params["id"])
+    if id < 1 or id > length(items): { res.set_json({"error": "no such item"}, 404) }
+    else: { res.set_json(items[id - 1]) }
+}
+
+define function main(): {
+    let server = Http.Server()
+    server.get("/items", list_items)
+    server.post("/items", add_item)
+    server.get("/items/:id", one_item)
+    let base = f"http://127.0.0.1:{server.start("127.0.0.1", 0)}"
+    println(Http.post_json(base + "/items", {"name": "tea"}).json())
+    println(Http.post_json(base + "/items", {"name": "cake"}).status)
+    println(Http.get(base + "/items").json())
+    println(Http.get(base + "/items/9").status)
+    server.stop()
+}
