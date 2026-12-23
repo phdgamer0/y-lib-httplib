@@ -1,0 +1,23 @@
+~ The benchmark server for the old library (cpp-httplib, handlers on the program thread, pumped with handle()). PORT is replaced by run.sh.
+import Http
+
+let BIG = "x" * 102400
+
+define function plain(req, res): {
+    res.set_content("hello", "text/plain")
+}
+define function json(req, res): {
+    res.set_content("{\"id\": 7, \"name\": \"ada\", \"ok\": true}", "application/json")
+}
+define function big(req, res): {
+    res.set_content(BIG, "text/plain")
+}
+
+define function main(): {
+    let server = Http.Server()
+    server.get("/plain", plain)
+    server.get("/json", json)
+    server.get("/big", big)
+    server.start("127.0.0.1", PORT)
+    while true do: { server.handle(1.0) }
+}

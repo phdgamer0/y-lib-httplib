@@ -917,6 +917,15 @@ void registerServer(Module &m) {
 	Q.method("has_header", {{"name", "str"}}, "bool", "True when the request has this header (name in any case).", [](Args &a) {
 		return Value::Bool(static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items.count(Value::String(lowerStr(a.s(0)))) > 0);
 	});
+	for (const char *f : {"query", "params", "cookies", "form"}) { // the dicts, for typed code that cannot index an "any"
+		std::string fn = std::string(f) == "query" ? "query_value" : std::string(f) == "params" ? "param" : std::string(f) == "cookies" ? "cookie" : "form_value";
+		std::string field = f;
+		Q.method(fn, {{"name", "str"}, {"fallback?", "str"}}, "str", "One entry of request." + field + " (fallback, default \"\", when it is absent).", [field](Args &a) {
+			auto &items = static_cast<DictObject *>(a.self()->fields[field].ref.get())->items;
+			auto it = items.find(Value::String(a.s(0)));
+			return it != items.end() ? it->second : Value::String(a.has(1) ? a.s(1) : "");
+		});
+	}
 	Q.method("bytes", {}, "bytes", "The body as bytes.", [](Args &a) { return bytesOrStr(a.self()->fields["body"].asString()); });
 	Q.method("json", {}, "any", "The body parsed as JSON (a ValueError for text that is not JSON).", [](Args &a) { return jsonParse(a.self()->fields["body"].asString(), a.line, a.col); });
 

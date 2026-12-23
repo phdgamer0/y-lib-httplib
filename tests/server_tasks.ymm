@@ -1,0 +1,40 @@
+#mode=strict
+~ Every connection is a task: slow handlers wait side by side, a handler uses a channel and an atomic, and a handler may call the client itself.
+import Http
+import Time
+
+define function slow(const req: Http.Request, res: Http.ServerResponse) -> None: {
+   sleep(0.3)
+   res.set_content("slow " + req.query_value("n"), "text/plain")
+}
+
+define function fast(const req: Http.Request, res: Http.ServerResponse) -> None: {
+   res.set_content("fast", "text/plain")
+}
+
+define function fetch(const base: str, const n: int) -> str: {
+   let const r := Http.get(base + "/slow?n=" + string(n))
+   return r.body
+}
+
+define function main() -> None: {
+   let const server := Http.Server()
+   server.get("/slow", slow)
+   server.get("/fast", fast)
+   let const port: int = server.start("127.0.0.1", 0)
+   let const base: str = f"http://127.0.0.1:{port}"
+   let const t0 := Time.Now()
+   let const a := spawn<<base>>: { return fetch(base, 1) }
+   let const b := spawn<<base>>: { return fetch(base, 2) }
+   let const c := spawn<<base>>: { return fetch(base, 3) }
+   let const d := spawn<<base>>: { return fetch(base, 4) }
+   let const e := spawn<<base>>: { return fetch(base, 5) }
+   let const f := spawn<<base>>: { return fetch(base, 6) }
+   let const answers: list[str] = [a.join(), b.join(), c.join(), d.join(), e.join(), f.join()]
+   let const took := Time.Now() - t0
+   println(answers.sorted())
+   println("six handlers that wait 0.3 s took less than 1.2 s together:", took < 1.2)
+   println(Http.get(base + "/fast").body, server.served() >= 7)
+   server.stop()
+   println(server.is_running(), server.connection_count())
+}

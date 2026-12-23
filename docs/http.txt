@@ -1,5 +1,5 @@
 MODULE: Http
-PURPOSE: HTTP and HTTPS client and server, WebSocket (cpp-httplib). A server's handlers run on the thread of the program, one at a time.
+PURPOSE: HTTP and HTTPS client and server, WebSocket, on Boost.Beast and OpenSSL. Every connection is a y-- task: in a native program all workers serve.
 
 Import:
     import Http
@@ -11,7 +11,7 @@ FUNCTION: Http.url_encode(text: str) -> str
 
 ----------------------------------------------------------------------------
 FUNCTION: Http.url_decode(text: str) -> str
-    The reverse of url_encode.
+    The reverse of url_encode (a + is a space).
 
 ----------------------------------------------------------------------------
 FUNCTION: Http.path_encode(text: str) -> str
@@ -43,11 +43,43 @@ FUNCTION: Http.range_header(first: int, last?: int) -> str
 
 ----------------------------------------------------------------------------
 FUNCTION: Http.features() -> list[Feature]
-    What this build of the library can do: Feature.TLS, and the compressions Feature.GZIP, Feature.BROTLI, Feature.ZSTD that were installed when it was built.
+    What this build of the library can do: Feature.TLS, and Feature.GZIP when zlib was found at build time.
 
 ----------------------------------------------------------------------------
 FUNCTION: Http.version() -> str
-    The version of cpp-httplib this library is built on.
+    The version of Boost.Beast this library is built on.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.get(url: str, headers?: dict) -> Response
+    One GET request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.head(url: str, headers?: dict) -> Response
+    One HEAD request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.remove(url: str, headers?: dict) -> Response
+    One DELETE request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.post(url: str, body: str | bytes | list[int], content_type?: str, headers?: dict) -> Response
+    One POST request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.put(url: str, body: str | bytes | list[int], content_type?: str, headers?: dict) -> Response
+    One PUT request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.patch(url: str, body: str | bytes | list[int], content_type?: str, headers?: dict) -> Response
+    One PATCH request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.
+
+----------------------------------------------------------------------------
+FUNCTION: Http.post_json(url: str, value: json, headers?: dict) -> Response
+    POST a value as JSON (content type application/json).
+
+----------------------------------------------------------------------------
+FUNCTION: Http.post_form(url: str, fields: dict, headers?: dict) -> Response
+    POST a dict as an urlencoded form.
 
 ----------------------------------------------------------------------------
 ENUM: Http.Method
@@ -79,14 +111,14 @@ ENUM: Http.CloseCode
 
 ----------------------------------------------------------------------------
 ENUM: Http.Feature
-    What a build of the library can do (see features()). Members: TLS = 0, GZIP = 1, BROTLI = 2, ZSTD = 3
+    What a build of the library can do (see features()). Members: TLS = 0, GZIP = 1
 
 ----------------------------------------------------------------------------
 CLASS: Http.FormItem
     One part of a multipart form: the fields name, content (str), filename and content_type. A server's request.files holds them; post_multipart takes a list of them.
 
 
-CONSTRUCTOR: Http.FormItem(name: str, content: str | list[int], filename?: str, content_type?: str) -> FormItem
+CONSTRUCTOR: Http.FormItem(name: str, content: str | bytes | list[int], filename?: str, content_type?: str) -> FormItem
     A form part. content is a str or bytes; give a filename for a file upload (content_type then defaults to application/octet-stream).
 
 
@@ -94,7 +126,7 @@ STATIC: FormItem.from_file(name: str, path: str, content_type?: str) -> FormItem
     A file upload read from disk; the file name sent is the last part of path.
 
 
-METHOD: FormItem.bytes() -> list[int]
+METHOD: FormItem.bytes() -> bytes
     The content as bytes.
 
 ----------------------------------------------------------------------------
@@ -115,11 +147,7 @@ CLASS: Http.PeerCertificate
 
 ----------------------------------------------------------------------------
 CLASS: Http.Response
-    The answer to a request. Fields: status (int, compare with Status.OK and the others), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case; a repeated header is joined with ", "), trailers (dict), location (the redirect target, ""), version ("HTTP/1.1").
-
-
-METHOD: Response.bytes() -> list[int]
-    The body as bytes, for content that is not text.
+    What a client call returns. Fields: status (int), ok (status 200 to 299), reason, body and text (the body as str), headers (dict, lower-case names), location, version. A 404 or 500 is a normal Response; a failed connection raises IOError or TimeoutError.
 
 
 METHOD: Response.header(name: str, fallback?: str) -> str
@@ -127,15 +155,27 @@ METHOD: Response.header(name: str, fallback?: str) -> str
 
 
 METHOD: Response.has_header(name: str) -> bool
-    True when the answer has this header (name in any case).
+    True when the answer has this header.
+
+
+METHOD: Response.bytes() -> bytes
+    The body as bytes.
+
+
+METHOD: Response.json() -> any
+    The body parsed as JSON (a ParseError or ValueError for text that is not JSON).
+
+
+METHOD: Response.raise_for_status() -> None
+    Raise IOError when the status is 400 or more.
 
 ----------------------------------------------------------------------------
 CLASS: Http.Client
-    A connection to one server that stays open between requests: Client("https://example.org"), then client.get("/items"). Settings are made with the set_ methods before or between requests. A failed request raises IOError, or TimeoutError when no answer comes in time; a status such as 404 or 500 is a normal Response. Verb methods: get, head, options (path, params?, headers?) and post, put, patch, remove (path, body?, content_type?, headers?, params?); params is a dict added to the path as a query; remove is DELETE. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    A session with one server: Http.Client("https://example.org/api"). The connection is kept between calls (keep-alive) and made again when the server closed it. Calls wait for the answer (the task parks, other tasks run). An https url checks the certificate and the host name unless set_verify(false). Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
-CONSTRUCTOR: Http.Client(base_url: str) -> Client
-    base_url is "http://host", "https://host:port" or with a path prefix "https://host/api" that is put before every path. TLS certificates are checked unless set_verify(false).
+CONSTRUCTOR: Http.Client(url: str) -> Client
+    A client for a server; the path of the url is put before every path.
 
 
 METHOD: Client.close() -> None
@@ -146,216 +186,112 @@ METHOD: Client.closed() -> bool
     True once the resource was released.
 
 
-METHOD: Client.set_timeout(seconds: float) -> None
-    Seconds to wait for connecting, for reading and for writing (each step; default 30).
+METHOD: Client.get(path: str, query?: dict, headers?: dict) -> Response
+    GET request. The query dict becomes ?a=b.
 
 
-METHOD: Client.set_connection_timeout(seconds: float) -> None
-    Seconds to wait for the connection to be made.
+METHOD: Client.head(path: str, query?: dict, headers?: dict) -> Response
+    HEAD request. The query dict becomes ?a=b.
 
 
-METHOD: Client.set_read_timeout(seconds: float) -> None
-    Seconds to wait for data from the server.
+METHOD: Client.options(path: str, query?: dict, headers?: dict) -> Response
+    OPTIONS request. The query dict becomes ?a=b.
 
 
-METHOD: Client.set_write_timeout(seconds: float) -> None
-    Seconds to wait to send data.
+METHOD: Client.post(path: str, body?: str | bytes | list[int], content_type?: str, headers?: dict, query?: dict) -> Response
+    POST request with a body (content type default text/plain).
 
 
-METHOD: Client.set_max_time(seconds: float) -> None
-    Seconds a whole request may take, redirects and slow reading included (0: no limit).
+METHOD: Client.put(path: str, body?: str | bytes | list[int], content_type?: str, headers?: dict, query?: dict) -> Response
+    PUT request with a body (content type default text/plain).
 
 
-METHOD: Client.set_default_headers(headers: dict) -> None
-    Headers sent with every request.
+METHOD: Client.patch(path: str, body?: str | bytes | list[int], content_type?: str, headers?: dict, query?: dict) -> Response
+    PATCH request with a body (content type default text/plain).
 
 
-METHOD: Client.set_follow_redirects(on: bool) -> None
-    Follow redirects (default true).
+METHOD: Client.remove(path: str, body?: str | bytes | list[int], content_type?: str, headers?: dict, query?: dict) -> Response
+    DELETE request with a body (content type default text/plain).
+
+
+METHOD: Client.request(method: Method | str, path: str, body?: str | bytes | list[int], content_type?: str, headers?: dict, query?: dict) -> Response
+    Any method.
+
+
+METHOD: Client.post_json(path: str, value: json, headers?: dict) -> Response
+    POST a value as JSON.
+
+
+METHOD: Client.post_form(path: str, fields: dict, headers?: dict) -> Response
+    POST a dict as an urlencoded form.
+
+
+METHOD: Client.post_multipart(path: str, items: list[FormItem], headers?: dict) -> Response
+    POST a multipart form: a list of FormItem.
+
+
+METHOD: Client.download(path: str, file: str, headers?: dict) -> Response
+    GET a body straight into a file (the Response has no body). A status of 400 or more raises IOError and leaves no file.
+
+
+METHOD: Client.stream(path: str, query?: dict, headers?: dict) -> ResponseStream
+    GET and return as soon as the headers are in; read the body with read().
+
+
+METHOD: Client.events(path: str, headers?: dict) -> EventStream
+    GET an event stream (text/event-stream); read it with next().
+
+
+METHOD: Client.set_timeout(seconds: float, connect?: float) -> None
+    Seconds a connect, a send or one wait for the answer may take (default 30; a negative value waits for ever). TimeoutError when it runs out.
 
 
 METHOD: Client.set_verify(on: bool) -> None
-    Check the server's certificate (default true). Switching it off makes the connection open to impersonation.
-
-
-METHOD: Client.set_verify_hostname(on: bool) -> None
-    Check that the certificate belongs to the host name (default true).
+    Check the server's certificate and host name (default true). false turns both off: only for tests.
 
 
 METHOD: Client.set_ca_pem(pem: str) -> None
-    Trust the certificate authorities in this PEM text (a private authority; see the Crypto library).
+    Trust this certificate authority (PEM text) instead of the system's.
 
 
-METHOD: Client.set_ca_file(file: str, folder?: str) -> None
-    Trust the authorities in a PEM file and/or in a folder of hashed certificates.
+METHOD: Client.set_ca_file(path: str) -> None
+    Trust the certificates of a PEM file instead of the system's.
 
 
-METHOD: Client.set_certificate(cert_pem: str, key_pem: str, key_password?: str) -> None
-    The client's own certificate and private key as PEM text, for a server that asks for one (mutual TLS). https only.
-
-
-METHOD: Client.set_tls_versions(lowest: TlsVersion, highest?: TlsVersion) -> None
-    Allow only TLS versions from lowest to highest (default: 1.2 and up). https only.
-
-
-METHOD: Client.set_basic_auth(user: str, password: str) -> None
-    Send HTTP basic authentication with every request.
-
-
-METHOD: Client.set_digest_auth(user: str, password: str) -> None
-    Answer a server's digest authentication.
+METHOD: Client.set_certificate(cert_pem: str, key_pem: str) -> None
+    Show this certificate to servers that ask for one (mutual TLS).
 
 
 METHOD: Client.set_bearer_token(token: str) -> None
-    Send "Authorization: Bearer token" with every request.
+    Send Authorization: Bearer <token> with every request.
 
 
-METHOD: Client.set_proxy(host: str, port: int) -> None
-    Send requests through an HTTP proxy.
+METHOD: Client.set_basic_auth(user: str, password: str) -> None
+    Send Authorization: Basic with every request.
 
 
-METHOD: Client.set_proxy_basic_auth(user: str, password: str) -> None
-    Basic authentication for the proxy.
+METHOD: Client.set_default_headers(headers: dict) -> None
+    Headers sent with every request (a request's own header of the same name wins).
 
 
-METHOD: Client.set_proxy_digest_auth(user: str, password: str) -> None
-    Digest authentication for the proxy.
-
-
-METHOD: Client.set_proxy_bearer_token(token: str) -> None
-    Bearer token for the proxy.
-
-
-METHOD: Client.set_compress(on: bool) -> None
-    Compress the bodies that are sent (gzip; default false).
-
-
-METHOD: Client.set_decompress(on: bool) -> None
-    Unpack compressed answers (default true; false gives the body as it came, see headers["content-encoding"]).
-
-
-METHOD: Client.set_keep_alive(on: bool) -> None
-    Keep the connection open between requests (default true).
-
-
-METHOD: Client.set_no_delay(on: bool) -> None
-    Send small pieces at once (TCP_NODELAY).
-
-
-METHOD: Client.set_path_encode(on: bool) -> None
-    Percent-encode characters of the path that need it (default true).
-
-
-METHOD: Client.set_url_encode(on: bool) -> None
-    Percent-encode the query part (default true).
+METHOD: Client.set_follow_redirects(on: bool, max?: int) -> None
+    Follow 301, 302, 303, 307 and 308 (default true, at most 5). A redirect to another host drops Authorization and Cookie; https to http is never followed.
 
 
 METHOD: Client.set_max_body(bytes: int) -> None
-    The largest answer body accepted, in bytes.
+    The largest answer body accepted (default 256 MiB); a bigger one raises IOError.
 
 
 METHOD: Client.set_family(family: Family) -> None
-    Connect with IPv4, IPv6, or either (default).
+    Use IPv4 or IPv6 only.
 
 
-METHOD: Client.set_interface(name: str) -> None
-    Send from this local network interface (for example "eth0").
-
-
-METHOD: Client.set_host_map(hosts: dict) -> None
-    Use these addresses for host names instead of asking DNS: {"example.org": "127.0.0.1"}.
-
-
-METHOD: Client.on_download_progress(handler: function | None) -> None
-    Call handler(done, total) while an answer arrives (total is 0 when unknown). Return false to cancel the request. None removes it.
-
-
-METHOD: Client.on_upload_progress(handler: function | None) -> None
-    Call handler(done, total) while a body is sent. Return false to cancel the request. None removes it.
-
-
-METHOD: Client.on_log(handler: function | None) -> None
-    Call handler(method, path, status) after every answer, for a log. None removes it.
-
-
-METHOD: Client.on_error(handler: function | None) -> None
-    Call handler(message, path) when a request fails. None removes it.
-
-
-METHOD: Client.request(method: Method | str, path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) -> Response
-    Send any request (Method.GET, or a str such as "PROPFIND").
-
-
-METHOD: Client.get(path: str, params?: dict, headers?: dict) -> Response
-    GET a path.
-
-
-METHOD: Client.head(path: str, params?: dict, headers?: dict) -> Response
-    HEAD a path.
-
-
-METHOD: Client.options(path: str, params?: dict, headers?: dict) -> Response
-    OPTIONS a path.
-
-
-METHOD: Client.post(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) -> Response
-    POST a body to a path. content_type defaults to "text/plain; charset=utf-8" when there is a body; for JSON pass "application/json".
-
-
-METHOD: Client.put(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) -> Response
-    PUT a body to a path. content_type defaults to "text/plain; charset=utf-8" when there is a body; for JSON pass "application/json".
-
-
-METHOD: Client.patch(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) -> Response
-    PATCH a body to a path. content_type defaults to "text/plain; charset=utf-8" when there is a body; for JSON pass "application/json".
-
-
-METHOD: Client.remove(path: str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) -> Response
-    DELETE a body to a path. content_type defaults to "text/plain; charset=utf-8" when there is a body; for JSON pass "application/json".
-
-
-METHOD: Client.post_form(path: str, fields: dict, headers?: dict, params?: dict) -> Response
-    POST a form as application/x-www-form-urlencoded. fields is a dict from name to text.
-
-
-METHOD: Client.post_multipart(path: str, items: list[FormItem], headers?: dict, params?: dict) -> Response
-    POST a multipart form (text fields and file uploads) made of FormItem objects.
-
-
-METHOD: Client.upload(path: str, next: function, content_type?: str, method?: Method | str, headers?: dict) -> Response
-    Send a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or "" ends the body. method is POST (default), PUT or PATCH.
-
-
-METHOD: Client.download(path: str, file: str, headers?: dict, params?: dict) -> Response
-    GET a path and write the body to a file as it arrives (the Response's body is then empty).
-
-
-METHOD: Client.base_url() -> str
-    The address this client talks to, without the path prefix.
-
-
-METHOD: Client.host() -> str
-    The server's host name.
-
-
-METHOD: Client.port() -> int
-    The server's port.
-
-
-METHOD: Client.is_connected() -> bool
-    True while the connection of the last request is still open.
-
-
-METHOD: Client.stream(path: str, method?: Method | str, body?: str | list[int], content_type?: str, headers?: dict, params?: dict) -> ResponseStream
-    Send a request (default GET) on a connection of its own and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.
-
-
-METHOD: Client.events(path: str, headers?: dict, params?: dict, reconnect?: bool) -> EventStream
-    Open a stream of server-sent events (text/event-stream) on a connection of its own. With reconnect true, a stream that ends is opened again from the last event id.
+METHOD: Client.set_tls_versions(lowest: TlsVersion, highest?: TlsVersion) -> None
+    Limit the TLS protocol versions.
 
 ----------------------------------------------------------------------------
 CLASS: Http.ResponseStream
-    The answer to a request whose body is read piece by piece (Client.stream). Fields: status, ok, reason, headers. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    A body read piece by piece: client.stream(path). Fields status, ok, headers. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
 METHOD: ResponseStream.close() -> None
@@ -366,12 +302,12 @@ METHOD: ResponseStream.closed() -> bool
     True once the resource was released.
 
 
-METHOD: ResponseStream.read(size?: int) -> str
-    The next piece of the body, up to size bytes (default 8192). "" at the end.
+METHOD: ResponseStream.read(max?: int) -> str
+    The next piece of the body (at most max bytes, default 16384); "" at the end.
 
 
-METHOD: ResponseStream.read_bytes(size?: int) -> list[int]
-    The next piece of the body as bytes. An empty list at the end.
+METHOD: ResponseStream.read_bytes(max?: int) -> bytes
+    Like read, as bytes.
 
 
 METHOD: ResponseStream.read_all() -> str
@@ -379,11 +315,11 @@ METHOD: ResponseStream.read_all() -> str
 
 
 METHOD: ResponseStream.ended() -> bool
-    True once the whole body was read.
+    True when the whole body was read.
 
 ----------------------------------------------------------------------------
 CLASS: Http.EventStream
-    Server-sent events from a server (Client.events). Fields: status, ok, headers. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    Server-sent events: client.events(path). Fields status, headers. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
 METHOD: EventStream.close() -> None
@@ -395,15 +331,11 @@ METHOD: EventStream.closed() -> bool
 
 
 METHOD: EventStream.next() -> ServerEvent | None
-    The next event as a ServerEvent (event is "message" unless the server names one). None when the stream has ended. Waits for an event; raises TimeoutError after the client's read timeout.
-
-
-METHOD: EventStream.last_id() -> str
-    The id of the last event received.
+    The next event, or None when the stream ended.
 
 ----------------------------------------------------------------------------
 CLASS: Http.Request
-    What a server handler receives. Fields: method (an Http.Method), path, target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), matches (list of the groups of a regular-expression route), form (dict of the text fields of a multipart form), files (dict from field name to FormItem), is_multipart, ranges (list of [first, last] of a Range header), remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).
+    What a server handler receives. Fields: method (an Http.Method, or the str of an unknown verb), path (decoded), target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route; "*" for the rest of a /dir/* route), cookies (dict), matches (list of the groups of a regular-expression route), form (dict of the text fields of a urlencoded or multipart form), files (dict from field name to FormItem), is_multipart, ranges, remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).
 
 
 METHOD: Request.header(name: str, fallback?: str) -> str
@@ -414,20 +346,48 @@ METHOD: Request.has_header(name: str) -> bool
     True when the request has this header (name in any case).
 
 
-METHOD: Request.bytes() -> list[int]
+METHOD: Request.query_value(name: str, fallback?: str) -> str
+    One entry of request.query (fallback, default "", when it is absent).
+
+
+METHOD: Request.param(name: str, fallback?: str) -> str
+    One entry of request.params (fallback, default "", when it is absent).
+
+
+METHOD: Request.cookie(name: str, fallback?: str) -> str
+    One entry of request.cookies (fallback, default "", when it is absent).
+
+
+METHOD: Request.form_value(name: str, fallback?: str) -> str
+    One entry of request.form (fallback, default "", when it is absent).
+
+
+METHOD: Request.bytes() -> bytes
     The body as bytes.
+
+
+METHOD: Request.json() -> any
+    The body parsed as JSON (a ValueError for text that is not JSON).
 
 ----------------------------------------------------------------------------
 CLASS: Http.ServerResponse
-    The answer a server handler fills in. Fields you may change: status (int, default 200), body (str or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_header, set_redirect, set_file, set_stream, set_events. In log and error functions it shows the answer as it stands.
+    The answer a server handler fills in. Fields you may change: status (int, default 200), body (str, bytes or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_json, set_header, set_cookie, set_redirect, set_file, set_stream, set_events.
 
 
-METHOD: ServerResponse.set_content(body: str | list[int], content_type?: str) -> None
-    Set the body and its content type (default "text/plain; charset=utf-8"). For JSON use "application/json".
+METHOD: ServerResponse.set_content(body: str | bytes | list[int], content_type?: str) -> None
+    Set the body and its content type (default "text/plain; charset=utf-8").
+
+
+METHOD: ServerResponse.set_json(value: json, status?: int) -> None
+    Answer with a value as JSON text (content type application/json) and, when given, this status.
 
 
 METHOD: ServerResponse.set_header(name: str, value: str) -> None
-    Set one header, replacing the same name.
+    Set one header, replacing the same name. A name or value with a line break raises ValueError.
+
+
+METHOD: ServerResponse.set_cookie(name: str, value: str, max_age?: int, path?: str, http_only?: bool, secure?: bool, same_site?: str) -> None
+    Add a Set-Cookie header. path defaults to "/"; same_site is "Lax", "Strict" or "None".
 
 
 METHOD: ServerResponse.set_redirect(url: str, status?: int) -> None
@@ -435,11 +395,11 @@ METHOD: ServerResponse.set_redirect(url: str, status?: int) -> None
 
 
 METHOD: ServerResponse.set_file(path: str, content_type?: str) -> None
-    Answer with the content of a file, sent without loading it into the program. The content type comes from the extension unless given.
+    Answer with the content of a file, sent in pieces without loading it into the program (Range and ETag are served). The content type comes from the extension unless given.
 
 
 METHOD: ServerResponse.set_stream(next: function, content_type?: str) -> None
-    Answer with a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or "" ends the body. The pieces are sent as they are made.
+    Answer with a body made piece by piece (chunked): next() is called again and again and returns a str, bytes or list[int]; None or "" ends the body. A piece is sent when it is made; the connection's task waits meanwhile, so other requests are served.
 
 
 METHOD: ServerResponse.set_events(next: function) -> None
@@ -447,7 +407,7 @@ METHOD: ServerResponse.set_events(next: function) -> None
 
 ----------------------------------------------------------------------------
 CLASS: Http.Server
-    An HTTP or HTTPS server. Handlers are y-- functions handler(request, response): they read the Request and fill in the ServerResponse (status, body, content_type, headers, or one of its methods). They run on the program's thread, one at a time, so they may use any variable. An error in a handler is printed and the client gets a 500; the server goes on. The server stops, and its thread ends, when the last reference to it dies, or with close(). Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    An HTTP or HTTPS server. Handlers are y-- functions handler(request, response). Every connection is a y-- task (keep-alive loop inside), so in a native program every worker serves requests and a handler may use tasks, channels and the other libraries. A handler that fails gives the client a 500; the server goes on. The server stops when the last reference dies, or with stop(). Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
 CONSTRUCTOR: Http.Server(cert_pem?: str, key_pem?: str, client_ca_pem?: str, key_password?: str) -> Server
@@ -462,184 +422,160 @@ METHOD: Server.closed() -> bool
     True once the resource was released.
 
 
-METHOD: Server.route(method: Method, pattern: str, handler: function) -> None
-    Answer requests of one method whose path matches pattern with handler(request, response). A part ":name" matches one path segment and arrives in request.params; a pattern with regular-expression syntax gives request.matches. GET, POST, PUT, PATCH, DELETE and OPTIONS can be routed (a GET route also answers HEAD).
-
-
 METHOD: Server.get(pattern: str, handler: function) -> None
-    route(Method.GET, pattern, handler).
+    Route GET requests whose path matches the pattern ("/users/:id" fills request.params; "/files/*" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).
 
 
 METHOD: Server.post(pattern: str, handler: function) -> None
-    route(Method.POST, pattern, handler).
+    Route POST requests whose path matches the pattern ("/users/:id" fills request.params; "/files/*" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).
 
 
 METHOD: Server.put(pattern: str, handler: function) -> None
-    route(Method.PUT, pattern, handler).
+    Route PUT requests whose path matches the pattern ("/users/:id" fills request.params; "/files/*" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).
 
 
 METHOD: Server.patch(pattern: str, handler: function) -> None
-    route(Method.PATCH, pattern, handler).
-
-
-METHOD: Server.remove(pattern: str, handler: function) -> None
-    route(Method.DELETE, pattern, handler).
+    Route PATCH requests whose path matches the pattern ("/users/:id" fills request.params; "/files/*" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).
 
 
 METHOD: Server.options(pattern: str, handler: function) -> None
-    route(Method.OPTIONS, pattern, handler).
+    Route OPTIONS requests whose path matches the pattern ("/users/:id" fills request.params; "/files/*" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).
+
+
+METHOD: Server.head(pattern: str, handler: function) -> None
+    Route HEAD requests whose path matches the pattern ("/users/:id" fills request.params; "/files/*" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).
+
+
+METHOD: Server.remove(pattern: str, handler: function) -> None
+    Route DELETE requests (delete is a keyword).
+
+
+METHOD: Server.route(method: Method | str, pattern: str, handler: function) -> None
+    Route any method (an Http.Method member or a str such as "PROPFIND").
+
+
+METHOD: Server.mount(prefix: str, dir: str) -> None
+    Serve the files of a folder under a url prefix (GET and HEAD; index.html for a folder; Range and ETag). A path that leaves the folder ("..", a symbolic link out of it) is never served.
 
 
 METHOD: Server.before_routing(handler: function) -> None
-    Run handler(request, response) for every request before a route is looked up (for login checks, CORS, redirects). Return HookResult.HANDLED after filling in the response, or HookResult.UNHANDLED (or None) to let the request go on; headers set on the response are kept then.
+    A function (request, response) called before the route is looked up (middleware). It returns Http.HookResult.HANDLED when it filled the response in; then nothing else runs for the request.
 
 
 METHOD: Server.before_handler(handler: function) -> None
-    Like before_routing, but it runs only when a route matched, just before its handler.
-
-
-METHOD: Server.on_error(handler: function) -> None
-    Run handler(request, response) for every answer with status 400 or more (no route, a failed handler, a too large body); response shows the plain answer, change its body to send another page.
+    A function (request, response) called before the route's handler (middleware). It returns Http.HookResult.HANDLED when it filled the response in; then nothing else runs for the request.
 
 
 METHOD: Server.after_routing(handler: function) -> None
-    Run handler(request, response) after the handler of every request; response is the answer about to be sent, add headers or change it.
+    A function (request, response) that may change the answer after the handler.
 
 
-METHOD: Server.on_file_request(handler: function) -> None
-    Run handler(request, response) when a file of a mounted folder is sent (for example to add Cache-Control).
-
-
-METHOD: Server.on_log(handler: function) -> None
-    Run handler(request, response) after every answered request, for an access log (changes to response are ignored).
-
-
-METHOD: Server.on_log_uncompressed(handler: function) -> None
-    Like on_log, but it runs before the answer is compressed.
+METHOD: Server.on_error(handler: function) -> None
+    A function (request, response) that may change an answer with a status of 400 or more and no body.
 
 
 METHOD: Server.on_exception(handler: function) -> None
-    Run handler(request, response, message) when a handler or hook raises an error, instead of the plain 500 page: fill in response. The error is printed too.
+    A function (request, response, error_text) that builds the page when a handler failed (status 500 to start with).
 
 
-METHOD: Server.on_network_error(handler: function) -> None
-    Run handler(message) when a connection fails below HTTP (a broken read, a bad TLS handshake).
+METHOD: Server.on_log(handler: function) -> None
+    A function (request, response) called after the answer was sent; it only looks.
 
 
-METHOD: Server.on_expect_continue(handler: function) -> None
-    Run handler(request) when a client asks "Expect: 100-continue" before it sends a large body. Return the status: Status.CONTINUE to accept the body, or for example Status.EXPECTATION_FAILED or Status.PAYLOAD_TOO_LARGE to refuse.
+METHOD: Server.use(middleware: function) -> None
+    Alias of before_handler: a middleware (request, response) that returns Http.HookResult.HANDLED to answer by itself.
 
 
-METHOD: Server.mount(url_prefix: str, folder: str, headers?: dict) -> None
-    Serve the files of a folder under a url prefix ("/" for the whole site). headers are added to every file's answer.
+METHOD: Server.set_max_body(value: int) -> None
+    The largest request body in bytes (default 8 MiB). A bigger one is answered with 413.
 
 
-METHOD: Server.unmount(url_prefix: str) -> bool
-    Stop serving a mounted folder. False when nothing was mounted there.
+METHOD: Server.set_max_header(value: int) -> None
+    The largest request head (request line and headers) in bytes (default 16 KiB); a bigger one is answered with 431.
+
+
+METHOD: Server.set_max_connections(value: int) -> None
+    The most connections at the same time (default 10000); one more is answered with 503 and closed.
+
+
+METHOD: Server.set_keep_alive(value: float) -> None
+    Seconds an idle keep-alive connection is kept (default 5).
+
+
+METHOD: Server.set_header_timeout(value: float) -> None
+    Seconds a client has to send a whole request head (default 10); a slow one gets 408.
+
+
+METHOD: Server.set_read_timeout(value: float) -> None
+    Seconds the server waits for the next piece of a request body (default 30).
+
+
+METHOD: Server.set_write_timeout(value: float) -> None
+    Seconds one write may wait for a slow client (default 30).
+
+
+METHOD: Server.set_max_requests(value: int) -> None
+    Requests served on one connection before it is closed (default 1000).
+
+
+METHOD: Server.set_family(value: Family) -> None
+    Http.Family.IPV4, IPV6 or ANY (default) for the listening socket.
+
+
+METHOD: Server.set_default_headers(value: dict) -> None
+    Headers added to every answer that does not set them itself (a dict from str to str).
 
 
 METHOD: Server.set_mime_type(extension: str, content_type: str) -> None
-    The content type for files with an extension (without the dot), for example ("wasm", "application/wasm").
+    The content type served for files with this extension ("md", "text/markdown").
 
 
-METHOD: Server.set_default_mime_type(content_type: str) -> None
-    The content type for files with an unknown extension (default application/octet-stream).
-
-
-METHOD: Server.set_default_headers(headers: dict) -> None
-    Headers added to every answer.
-
-
-METHOD: Server.set_max_body(bytes: int) -> None
-    Refuse request bodies larger than this with status 413.
-
-
-METHOD: Server.set_keep_alive(max_requests: int, idle_seconds: int) -> None
-    How many requests one connection may carry, and how long it may stay idle between them.
-
-
-METHOD: Server.set_read_timeout(seconds: float) -> None
-    How long the server waits for a client to send.
-
-
-METHOD: Server.set_write_timeout(seconds: float) -> None
-    How long the server waits for a client to take data.
-
-
-METHOD: Server.set_idle_interval(seconds: float) -> None
-    How long between the checks of an idle connection.
-
-
-METHOD: Server.set_no_delay(on: bool) -> None
-    Send small pieces at once instead of collecting them (TCP_NODELAY).
-
-
-METHOD: Server.set_family(family: Family) -> None
-    Listen with IPv4 or IPv6 (default: either, as the host address says).
-
-
-METHOD: Server.set_ipv6_only(on: bool) -> None
-    With true an IPv6 server does not also take IPv4 clients.
-
-
-METHOD: Server.set_trusted_proxies(addresses: list[str]) -> None
-    Addresses of reverse proxies in front of the server: for requests from them, request.remote_addr is the client named in X-Forwarded-For.
-
-
-METHOD: Server.set_workers(count: int) -> None
-    How many connections the server serves at the same time (each waits for the program in turn). Call before start.
-
-
-METHOD: Server.set_tls_versions(lowest: TlsVersion, highest?: TlsVersion) -> None
-    Allow only TLS versions from lowest to highest (default: 1.2 and up). HTTPS servers only.
-
-
-METHOD: Server.update_certificates(cert_pem: str, key_pem: str, client_ca_pem?: str, key_password?: str) -> None
+METHOD: Server.update_certificates(cert_pem: str, key_pem: str, key_password?: str) -> None
     Replace the certificate of a running HTTPS server; new connections use it.
 
 
 METHOD: Server.start(host: str, port: int) -> int
-    Begin to accept connections and return the port (port 0 picks a free one). Requests wait until the program calls handle() or makes a request of its own.
-
-
-METHOD: Server.handle(wait?: float) -> int
-    Run the functions of the requests and events that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.
+    Start serving in the background (the connection tasks run beside the program) and return the port (port 0 picks a free one).
 
 
 METHOD: Server.listen(host: str, port: int) -> None
-    start, then handle requests until a handler calls stop(). Blocks.
+    Start serving and wait here until stop() is called (by a handler or another task).
 
 
-METHOD: Server.stop() -> None
-    Stop accepting connections. Safe to call from a handler; listen() then returns.
+METHOD: Server.stop(grace?: float) -> None
+    Stop gracefully: no new connections, idle connections end now, requests in progress finish (up to grace seconds, default 5; then the rest are cut).
 
 
 METHOD: Server.port() -> int
-    The port the server listens on (0 before start).
+    The port the server listens on (0 before it started).
 
 
 METHOD: Server.is_running() -> bool
-    True between start and stop.
+    True while the server accepts connections.
 
 
 METHOD: Server.is_tls() -> bool
     True for an HTTPS server.
 
 
-METHOD: Server.websocket(pattern: str, handler: function, protocols?: list[str]) -> None
-    Accept WebSocket connections on a path. handler(connection, event, data) runs on the program's thread: event is a WebSocketEvent: OPEN (data None), TEXT (data is a str), BINARY (data is a list[int]) or CLOSE (data None). protocols are the sub-protocols the server accepts; the first one the client also offers is chosen.
+METHOD: Server.connection_count() -> int
+    The number of open connections.
 
 
-METHOD: Server.set_websocket_ping(seconds: int) -> None
-    How often the server pings its WebSocket clients to keep the connections alive (0: never).
+METHOD: Server.served() -> int
+    The number of requests answered so far.
+
+
+METHOD: Server.websocket(pattern: str, handler: function) -> None
+    Accept WebSocket upgrades on a path. handler(connection, event, data) is called in the connection's task: event is an Http.WebSocketEvent (OPEN with data None, TEXT with a str, BINARY with bytes, CLOSE with the close code); the handler may block (it only holds up this connection).
 
 
 METHOD: Server.connections() -> list[WebSocketConnection]
-    The WebSocket connections that are open now, for sending one message to all of them.
+    The open WebSocket connections of this server.
 
 ----------------------------------------------------------------------------
 CLASS: Http.WebSocketConnection
-    One client connected to a WebSocket route of a Server. Field: request (the Request that opened it). Given to the route's handler. close() disconnects it too. Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    One WebSocket connection of a server (the first argument of a websocket handler). send and disconnect may be called from any task; messages are sent in order. Field request: the Request of the upgrade. Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
 METHOD: WebSocketConnection.close() -> None
@@ -650,32 +586,36 @@ METHOD: WebSocketConnection.closed() -> bool
     True once the resource was released.
 
 
-METHOD: WebSocketConnection.send(text: str) -> None
-    Send a text message to this client.
+METHOD: WebSocketConnection.send(text: str) -> bool
+    Send a text message. False when the connection is closed.
 
 
-METHOD: WebSocketConnection.send_bytes(data: list[int]) -> None
-    Send a binary message to this client.
+METHOD: WebSocketConnection.send_bytes(data: bytes | list[int] | str) -> bool
+    Send a binary message.
+
+
+METHOD: WebSocketConnection.ping(data?: str) -> bool
+    Send a ping.
 
 
 METHOD: WebSocketConnection.disconnect(code?: int, reason?: str) -> None
-    Close the connection from the server's side (code default CloseCode.NORMAL); returns at once. The handler then gets the CLOSE event.
+    Close the connection with a close code (default 1000) and a reason.
 
 
 METHOD: WebSocketConnection.is_open() -> bool
-    True while the client is connected.
+    True while the connection is open.
 
 ----------------------------------------------------------------------------
 CLASS: Http.WebSocketMessage
-    A message read from a WebSocket: the fields type (WebSocketEvent.TEXT or BINARY) and data (a str, or a list[int]).
+    A message a WebSocketClient read: type (an Http.WebSocketEvent: TEXT or BINARY) and data (a str or bytes).
 
 ----------------------------------------------------------------------------
 CLASS: Http.WebSocketClient
-    A WebSocket connection to a server: WebSocketClient("ws://host/path"), settings, then connect(). It is closed when the last reference dies, or with close(). Owns a resource: released by close(), by `delete`, or when the last reference dies.
+    A WebSocket client: Http.WebSocketClient("ws://host/path"); connect(), send(...), read(). "wss://" is TLS with the certificate checked unless set_verify(false). Owns a resource: released by close(), by `delete`, or when the last reference dies.
 
 
 CONSTRUCTOR: Http.WebSocketClient(url: str) -> WebSocketClient
-    url is "ws://host:port/path" or "wss://host:port/path". Nothing is sent until connect().
+    A client for a ws:// or wss:// url (not connected yet).
 
 
 METHOD: WebSocketClient.close() -> None
@@ -687,56 +627,48 @@ METHOD: WebSocketClient.closed() -> bool
 
 
 METHOD: WebSocketClient.set_headers(headers: dict) -> None
-    Headers of the handshake; "Sec-WebSocket-Protocol" asks for sub-protocols. Before connect().
+    Extra headers for the upgrade request.
 
 
-METHOD: WebSocketClient.set_read_timeout(seconds: float) -> None
-    How long read() waits for a message (default 300). Before connect().
-
-
-METHOD: WebSocketClient.set_write_timeout(seconds: float) -> None
-    How long a send may take. Before connect().
-
-
-METHOD: WebSocketClient.set_ping_interval(seconds: int) -> None
-    Seconds between pings that keep the connection alive (0: never). Before connect().
+METHOD: WebSocketClient.set_protocol(protocol: str) -> None
+    Offer a sub-protocol (Sec-WebSocket-Protocol).
 
 
 METHOD: WebSocketClient.set_verify(on: bool) -> None
-    Check the server's certificate of a wss:// address (default true). With the check on, connect by host name: the underlying library does not match a certificate against an IP address here.
+    Check the server's certificate (wss only; default true).
 
 
 METHOD: WebSocketClient.set_ca_pem(pem: str) -> None
-    Trust the certificate authorities in this PEM text.
+    Trust this certificate authority (PEM text).
 
 
-METHOD: WebSocketClient.set_ca_file(file: str) -> None
-    Trust the authorities in a PEM file.
+METHOD: WebSocketClient.set_timeout(seconds: float) -> None
+    Seconds a connect or a read may wait (default 30; negative: for ever).
 
 
 METHOD: WebSocketClient.connect() -> None
-    Connect and do the handshake. Raises IOError when there is no server, the handshake is refused, or the certificate is not accepted.
+    Connect and do the upgrade. IOError when the server does not answer 101.
 
 
-METHOD: WebSocketClient.send(text: str) -> None
+METHOD: WebSocketClient.send(text: str) -> bool
     Send a text message.
 
 
-METHOD: WebSocketClient.send_bytes(data: list[int]) -> None
+METHOD: WebSocketClient.send_bytes(data: bytes | list[int] | str) -> bool
     Send a binary message.
 
 
-METHOD: WebSocketClient.read() -> WebSocketMessage | None
-    Wait for the next message. None when the connection has closed. Raises TimeoutError when nothing arrives within the read timeout.
+METHOD: WebSocketClient.read(timeout?: float) -> WebSocketMessage | None
+    The next text or binary message (pings are answered inside). None once the connection closed; TimeoutError when timeout seconds pass first.
 
 
 METHOD: WebSocketClient.disconnect(code?: int, reason?: str) -> None
-    Close the connection (code default CloseCode.NORMAL).
+    Close the connection (code default 1000).
 
 
 METHOD: WebSocketClient.is_open() -> bool
-    True while the connection is open.
+    True while connected.
 
 
 METHOD: WebSocketClient.protocol() -> str
-    The sub-protocol the server chose, or "".
+    The sub-protocol the server chose ("" for none).

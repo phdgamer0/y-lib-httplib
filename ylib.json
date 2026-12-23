@@ -1,15 +1,29 @@
 {
  "name": "httplib",
- "description": "HTTP client and server, WebSockets and sockets.",
- "version": "0.2.0",
+ "description": "HTTP and HTTPS client and server, WebSockets, and sockets, on Boost.Beast and y-- tasks.",
+ "version": "0.3.0",
  "kind": "cpp",
- "abi": 1,
+ "abi": 3,
  "dependencies": {},
+ "header_deps": [
+  {
+   "name": "boost",
+   "version_file": "boost/version.hpp",
+   "version_macro": "BOOST_VERSION",
+   "min": "1.83.0",
+   "env": "BOOST_ROOT",
+   "url": "https://archives.boost.io/release/1.92.0/source/boost_1_92_0.tar.bz2",
+   "sha256": "5c1d40cb8e19adbf740a4ec2da35b3e58f3f5804b1dce44deb53df72193cbc6c",
+   "pin": "1.92.0",
+   "member": "boost_1_92_0/boost",
+   "root": "boost_1_92_0",
+   "cmake_var": "YHTTP_BOOST_ROOT"
+  }
+ ],
  "modules": [
   {
    "module": "Http",
-   "entry": "liby-http.so",
-   "doc": "HTTP and HTTPS client and server, WebSocket (cpp-httplib). A server's handlers run on the thread of the program, one at a time.",
+   "doc": "HTTP and HTTPS client and server, WebSocket, on Boost.Beast and OpenSSL. Every connection is a y-- task: in a native program all workers serve.",
    "functions": [
     {
      "name": "url_encode",
@@ -35,7 +49,7 @@
       }
      ],
      "returns": "str",
-     "doc": "The reverse of url_encode.",
+     "doc": "The reverse of url_encode (a + is a space).",
      "static": false,
      "sig": "@Http.url_decode(str) -> str"
     },
@@ -146,7 +160,7 @@
      "name": "features",
      "params": [],
      "returns": "list[Feature]",
-     "doc": "What this build of the library can do: Feature.TLS, and the compressions Feature.GZIP, Feature.BROTLI, Feature.ZSTD that were installed when it was built.",
+     "doc": "What this build of the library can do: Feature.TLS, and Feature.GZIP when zlib was found at build time.",
      "static": false,
      "sig": "@Http.features() -> list[Feature]"
     },
@@ -154,9 +168,201 @@
      "name": "version",
      "params": [],
      "returns": "str",
-     "doc": "The version of cpp-httplib this library is built on.",
+     "doc": "The version of Boost.Beast this library is built on.",
      "static": false,
      "sig": "@Http.version() -> str"
+    },
+    {
+     "name": "get",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "One GET request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.",
+     "static": false,
+     "sig": "@Http.get(str, dict?) -> Response"
+    },
+    {
+     "name": "head",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "One HEAD request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.",
+     "static": false,
+     "sig": "@Http.head(str, dict?) -> Response"
+    },
+    {
+     "name": "remove",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "One DELETE request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.",
+     "static": false,
+     "sig": "@Http.remove(str, dict?) -> Response"
+    },
+    {
+     "name": "post",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "body",
+       "type": "str | bytes | list[int]",
+       "optional": false
+      },
+      {
+       "name": "content_type",
+       "type": "str",
+       "optional": true
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "One POST request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.",
+     "static": false,
+     "sig": "@Http.post(str, str | bytes | list[int], str?, dict?) -> Response"
+    },
+    {
+     "name": "put",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "body",
+       "type": "str | bytes | list[int]",
+       "optional": false
+      },
+      {
+       "name": "content_type",
+       "type": "str",
+       "optional": true
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "One PUT request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.",
+     "static": false,
+     "sig": "@Http.put(str, str | bytes | list[int], str?, dict?) -> Response"
+    },
+    {
+     "name": "patch",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "body",
+       "type": "str | bytes | list[int]",
+       "optional": false
+      },
+      {
+       "name": "content_type",
+       "type": "str",
+       "optional": true
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "One PATCH request to a full url (http or https; a failed certificate check raises IOError). Redirects are followed. Use Http.Client for several requests to one server.",
+     "static": false,
+     "sig": "@Http.patch(str, str | bytes | list[int], str?, dict?) -> Response"
+    },
+    {
+     "name": "post_json",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "value",
+       "type": "json",
+       "optional": false
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "POST a value as JSON (content type application/json).",
+     "static": false,
+     "sig": "@Http.post_json(str, json, dict?) -> Response"
+    },
+    {
+     "name": "post_form",
+     "params": [
+      {
+       "name": "url",
+       "type": "str",
+       "optional": false
+      },
+      {
+       "name": "fields",
+       "type": "dict",
+       "optional": false
+      },
+      {
+       "name": "headers",
+       "type": "dict",
+       "optional": true
+      }
+     ],
+     "returns": "Response",
+     "doc": "POST a dict as an urlencoded form.",
+     "static": false,
+     "sig": "@Http.post_form(str, dict, dict?) -> Response"
     }
    ],
    "values": [],
@@ -586,14 +792,6 @@
       [
        "GZIP",
        1
-      ],
-      [
-       "BROTLI",
-       2
-      ],
-      [
-       "ZSTD",
-       3
       ]
      ]
     }
@@ -614,7 +812,7 @@
        },
        {
         "name": "content",
-        "type": "str | list[int]",
+        "type": "str | bytes | list[int]",
         "optional": false
        },
        {
@@ -631,16 +829,16 @@
       "returns": "FormItem",
       "doc": "A form part. content is a str or bytes; give a filename for a file upload (content_type then defaults to application/octet-stream).",
       "static": false,
-      "sig": "@Http.FormItem(str, str | list[int], str?, str?) -> FormItem"
+      "sig": "@Http.FormItem(str, str | bytes | list[int], str?, str?) -> FormItem"
      },
      "methods": [
       {
        "name": "bytes",
        "params": [],
-       "returns": "list[int]",
+       "returns": "bytes",
        "doc": "The content as bytes.",
        "static": false,
-       "sig": "@Http.FormItem.bytes() -> list[int]"
+       "sig": "@Http.FormItem.bytes() -> bytes"
       }
      ],
      "statics": [
@@ -733,19 +931,11 @@
     },
     {
      "name": "Response",
-     "doc": "The answer to a request. Fields: status (int, compare with Status.OK and the others), ok (true for 200 to 299), reason (str), body (str), headers (dict, names in lower case; a repeated header is joined with \", \"), trailers (dict), location (the redirect target, \"\"), version (\"HTTP/1.1\").",
+     "doc": "What a client call returns. Fields: status (int), ok (status 200 to 299), reason, body and text (the body as str), headers (dict, lower-case names), location, version. A 404 or 500 is a normal Response; a failed connection raises IOError or TimeoutError.",
      "parent": null,
      "resource": false,
      "constructor": null,
      "methods": [
-      {
-       "name": "bytes",
-       "params": [],
-       "returns": "list[int]",
-       "doc": "The body as bytes, for content that is not text.",
-       "static": false,
-       "sig": "@Http.Response.bytes() -> list[int]"
-      },
       {
        "name": "header",
        "params": [
@@ -775,31 +965,110 @@
         }
        ],
        "returns": "bool",
-       "doc": "True when the answer has this header (name in any case).",
+       "doc": "True when the answer has this header.",
        "static": false,
        "sig": "@Http.Response.has_header(str) -> bool"
+      },
+      {
+       "name": "bytes",
+       "params": [],
+       "returns": "bytes",
+       "doc": "The body as bytes.",
+       "static": false,
+       "sig": "@Http.Response.bytes() -> bytes"
+      },
+      {
+       "name": "json",
+       "params": [],
+       "returns": "any",
+       "doc": "The body parsed as JSON (a ParseError or ValueError for text that is not JSON).",
+       "static": false,
+       "sig": "@Http.Response.json() -> any"
+      },
+      {
+       "name": "raise_for_status",
+       "params": [],
+       "returns": "None",
+       "doc": "Raise IOError when the status is 400 or more.",
+       "static": false,
+       "sig": "@Http.Response.raise_for_status() -> None"
       }
      ],
      "statics": [],
      "constants": [],
-     "properties": []
+     "properties": [
+      {
+       "name": "status",
+       "type": "int",
+       "doc": "The status code.",
+       "readonly": true
+      },
+      {
+       "name": "ok",
+       "type": "bool",
+       "doc": "True for a status from 200 to 299.",
+       "readonly": true
+      },
+      {
+       "name": "reason",
+       "type": "str",
+       "doc": "The reason phrase.",
+       "readonly": true
+      },
+      {
+       "name": "body",
+       "type": "str",
+       "doc": "The body as text.",
+       "readonly": true
+      },
+      {
+       "name": "text",
+       "type": "str",
+       "doc": "The body as text (same as body).",
+       "readonly": true
+      },
+      {
+       "name": "location",
+       "type": "str",
+       "doc": "The Location header (\"\" when there is none).",
+       "readonly": true
+      },
+      {
+       "name": "version",
+       "type": "str",
+       "doc": "HTTP/1.1 or HTTP/1.0.",
+       "readonly": true
+      },
+      {
+       "name": "headers",
+       "type": "any",
+       "doc": "The headers: a dict from lower-case name to value (a repeated header is joined with \", \").",
+       "readonly": true
+      },
+      {
+       "name": "trailers",
+       "type": "any",
+       "doc": "The trailers of a chunked answer (same form as headers).",
+       "readonly": true
+      }
+     ]
     },
     {
      "name": "Client",
-     "doc": "A connection to one server that stays open between requests: Client(\"https://example.org\"), then client.get(\"/items\"). Settings are made with the set_ methods before or between requests. A failed request raises IOError, or TimeoutError when no answer comes in time; a status such as 404 or 500 is a normal Response. Verb methods: get, head, options (path, params?, headers?) and post, put, patch, remove (path, body?, content_type?, headers?, params?); params is a dict added to the path as a query; remove is DELETE.",
+     "doc": "A session with one server: Http.Client(\"https://example.org/api\"). The connection is kept between calls (keep-alive) and made again when the server closed it. Calls wait for the answer (the task parks, other tasks run). An https url checks the certificate and the host name unless set_verify(false).",
      "parent": null,
      "resource": true,
      "constructor": {
       "name": "Client",
       "params": [
        {
-        "name": "base_url",
+        "name": "url",
         "type": "str",
         "optional": false
        }
       ],
       "returns": "Client",
-      "doc": "base_url is \"http://host\", \"https://host:port\" or with a path prefix \"https://host/api\" that is put before every path. TLS certificates are checked unless set_verify(false).",
+      "doc": "A client for a server; the path of the url is put before every path.",
       "static": false,
       "sig": "@Http.Client(str) -> Client"
      },
@@ -821,525 +1090,212 @@
        "sig": "@Http.Client.closed() -> bool"
       },
       {
-       "name": "set_timeout",
+       "name": "get",
        "params": [
         {
-         "name": "seconds",
-         "type": "float",
+         "name": "path",
+         "type": "str",
          "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Seconds to wait for connecting, for reading and for writing (each step; default 30).",
-       "static": false,
-       "sig": "@Http.Client.set_timeout(float) -> None"
-      },
-      {
-       "name": "set_connection_timeout",
-       "params": [
+        },
         {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Seconds to wait for the connection to be made.",
-       "static": false,
-       "sig": "@Http.Client.set_connection_timeout(float) -> None"
-      },
-      {
-       "name": "set_read_timeout",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Seconds to wait for data from the server.",
-       "static": false,
-       "sig": "@Http.Client.set_read_timeout(float) -> None"
-      },
-      {
-       "name": "set_write_timeout",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Seconds to wait to send data.",
-       "static": false,
-       "sig": "@Http.Client.set_write_timeout(float) -> None"
-      },
-      {
-       "name": "set_max_time",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Seconds a whole request may take, redirects and slow reading included (0: no limit).",
-       "static": false,
-       "sig": "@Http.Client.set_max_time(float) -> None"
-      },
-      {
-       "name": "set_default_headers",
-       "params": [
+         "name": "query",
+         "type": "dict",
+         "optional": true
+        },
         {
          "name": "headers",
          "type": "dict",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Headers sent with every request.",
-       "static": false,
-       "sig": "@Http.Client.set_default_headers(dict) -> None"
-      },
-      {
-       "name": "set_follow_redirects",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Follow redirects (default true).",
-       "static": false,
-       "sig": "@Http.Client.set_follow_redirects(bool) -> None"
-      },
-      {
-       "name": "set_verify",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Check the server's certificate (default true). Switching it off makes the connection open to impersonation.",
-       "static": false,
-       "sig": "@Http.Client.set_verify(bool) -> None"
-      },
-      {
-       "name": "set_verify_hostname",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Check that the certificate belongs to the host name (default true).",
-       "static": false,
-       "sig": "@Http.Client.set_verify_hostname(bool) -> None"
-      },
-      {
-       "name": "set_ca_pem",
-       "params": [
-        {
-         "name": "pem",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Trust the certificate authorities in this PEM text (a private authority; see the Crypto library).",
-       "static": false,
-       "sig": "@Http.Client.set_ca_pem(str) -> None"
-      },
-      {
-       "name": "set_ca_file",
-       "params": [
-        {
-         "name": "file",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "folder",
-         "type": "str",
          "optional": true
         }
        ],
-       "returns": "None",
-       "doc": "Trust the authorities in a PEM file and/or in a folder of hashed certificates.",
+       "returns": "Response",
+       "doc": "GET request. The query dict becomes ?a=b.",
        "static": false,
-       "sig": "@Http.Client.set_ca_file(str, str?) -> None"
+       "sig": "@Http.Client.get(str, dict?, dict?) -> Response"
       },
       {
-       "name": "set_certificate",
+       "name": "head",
        "params": [
         {
-         "name": "cert_pem",
+         "name": "path",
          "type": "str",
          "optional": false
         },
         {
-         "name": "key_pem",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "key_password",
-         "type": "str",
-         "optional": true
-        }
-       ],
-       "returns": "None",
-       "doc": "The client's own certificate and private key as PEM text, for a server that asks for one (mutual TLS). https only.",
-       "static": false,
-       "sig": "@Http.Client.set_certificate(str, str, str?) -> None"
-      },
-      {
-       "name": "set_tls_versions",
-       "params": [
-        {
-         "name": "lowest",
-         "type": "TlsVersion",
-         "optional": false
-        },
-        {
-         "name": "highest",
-         "type": "TlsVersion",
-         "optional": true
-        }
-       ],
-       "returns": "None",
-       "doc": "Allow only TLS versions from lowest to highest (default: 1.2 and up). https only.",
-       "static": false,
-       "sig": "@Http.Client.set_tls_versions(TlsVersion, TlsVersion?) -> None"
-      },
-      {
-       "name": "set_basic_auth",
-       "params": [
-        {
-         "name": "user",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "password",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Send HTTP basic authentication with every request.",
-       "static": false,
-       "sig": "@Http.Client.set_basic_auth(str, str) -> None"
-      },
-      {
-       "name": "set_digest_auth",
-       "params": [
-        {
-         "name": "user",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "password",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Answer a server's digest authentication.",
-       "static": false,
-       "sig": "@Http.Client.set_digest_auth(str, str) -> None"
-      },
-      {
-       "name": "set_bearer_token",
-       "params": [
-        {
-         "name": "token",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Send \"Authorization: Bearer token\" with every request.",
-       "static": false,
-       "sig": "@Http.Client.set_bearer_token(str) -> None"
-      },
-      {
-       "name": "set_proxy",
-       "params": [
-        {
-         "name": "host",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "port",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Send requests through an HTTP proxy.",
-       "static": false,
-       "sig": "@Http.Client.set_proxy(str, int) -> None"
-      },
-      {
-       "name": "set_proxy_basic_auth",
-       "params": [
-        {
-         "name": "user",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "password",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Basic authentication for the proxy.",
-       "static": false,
-       "sig": "@Http.Client.set_proxy_basic_auth(str, str) -> None"
-      },
-      {
-       "name": "set_proxy_digest_auth",
-       "params": [
-        {
-         "name": "user",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "password",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Digest authentication for the proxy.",
-       "static": false,
-       "sig": "@Http.Client.set_proxy_digest_auth(str, str) -> None"
-      },
-      {
-       "name": "set_proxy_bearer_token",
-       "params": [
-        {
-         "name": "token",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Bearer token for the proxy.",
-       "static": false,
-       "sig": "@Http.Client.set_proxy_bearer_token(str) -> None"
-      },
-      {
-       "name": "set_compress",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Compress the bodies that are sent (gzip; default false).",
-       "static": false,
-       "sig": "@Http.Client.set_compress(bool) -> None"
-      },
-      {
-       "name": "set_decompress",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Unpack compressed answers (default true; false gives the body as it came, see headers[\"content-encoding\"]).",
-       "static": false,
-       "sig": "@Http.Client.set_decompress(bool) -> None"
-      },
-      {
-       "name": "set_keep_alive",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Keep the connection open between requests (default true).",
-       "static": false,
-       "sig": "@Http.Client.set_keep_alive(bool) -> None"
-      },
-      {
-       "name": "set_no_delay",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Send small pieces at once (TCP_NODELAY).",
-       "static": false,
-       "sig": "@Http.Client.set_no_delay(bool) -> None"
-      },
-      {
-       "name": "set_path_encode",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Percent-encode characters of the path that need it (default true).",
-       "static": false,
-       "sig": "@Http.Client.set_path_encode(bool) -> None"
-      },
-      {
-       "name": "set_url_encode",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Percent-encode the query part (default true).",
-       "static": false,
-       "sig": "@Http.Client.set_url_encode(bool) -> None"
-      },
-      {
-       "name": "set_max_body",
-       "params": [
-        {
-         "name": "bytes",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "The largest answer body accepted, in bytes.",
-       "static": false,
-       "sig": "@Http.Client.set_max_body(int) -> None"
-      },
-      {
-       "name": "set_family",
-       "params": [
-        {
-         "name": "family",
-         "type": "Family",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Connect with IPv4, IPv6, or either (default).",
-       "static": false,
-       "sig": "@Http.Client.set_family(Family) -> None"
-      },
-      {
-       "name": "set_interface",
-       "params": [
-        {
-         "name": "name",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Send from this local network interface (for example \"eth0\").",
-       "static": false,
-       "sig": "@Http.Client.set_interface(str) -> None"
-      },
-      {
-       "name": "set_host_map",
-       "params": [
-        {
-         "name": "hosts",
+         "name": "query",
          "type": "dict",
-         "optional": false
+         "optional": true
+        },
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": true
         }
        ],
-       "returns": "None",
-       "doc": "Use these addresses for host names instead of asking DNS: {\"example.org\": \"127.0.0.1\"}.",
+       "returns": "Response",
+       "doc": "HEAD request. The query dict becomes ?a=b.",
        "static": false,
-       "sig": "@Http.Client.set_host_map(dict) -> None"
+       "sig": "@Http.Client.head(str, dict?, dict?) -> Response"
       },
       {
-       "name": "on_download_progress",
+       "name": "options",
        "params": [
         {
-         "name": "handler",
-         "type": "function | None",
+         "name": "path",
+         "type": "str",
          "optional": false
+        },
+        {
+         "name": "query",
+         "type": "dict",
+         "optional": true
+        },
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": true
         }
        ],
-       "returns": "None",
-       "doc": "Call handler(done, total) while an answer arrives (total is 0 when unknown). Return false to cancel the request. None removes it.",
+       "returns": "Response",
+       "doc": "OPTIONS request. The query dict becomes ?a=b.",
        "static": false,
-       "sig": "@Http.Client.on_download_progress(function | None) -> None"
+       "sig": "@Http.Client.options(str, dict?, dict?) -> Response"
       },
       {
-       "name": "on_upload_progress",
+       "name": "post",
        "params": [
         {
-         "name": "handler",
-         "type": "function | None",
+         "name": "path",
+         "type": "str",
          "optional": false
+        },
+        {
+         "name": "body",
+         "type": "str | bytes | list[int]",
+         "optional": true
+        },
+        {
+         "name": "content_type",
+         "type": "str",
+         "optional": true
+        },
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": true
+        },
+        {
+         "name": "query",
+         "type": "dict",
+         "optional": true
         }
        ],
-       "returns": "None",
-       "doc": "Call handler(done, total) while a body is sent. Return false to cancel the request. None removes it.",
+       "returns": "Response",
+       "doc": "POST request with a body (content type default text/plain).",
        "static": false,
-       "sig": "@Http.Client.on_upload_progress(function | None) -> None"
+       "sig": "@Http.Client.post(str, str | bytes | list[int]?, str?, dict?, dict?) -> Response"
       },
       {
-       "name": "on_log",
+       "name": "put",
        "params": [
         {
-         "name": "handler",
-         "type": "function | None",
+         "name": "path",
+         "type": "str",
          "optional": false
+        },
+        {
+         "name": "body",
+         "type": "str | bytes | list[int]",
+         "optional": true
+        },
+        {
+         "name": "content_type",
+         "type": "str",
+         "optional": true
+        },
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": true
+        },
+        {
+         "name": "query",
+         "type": "dict",
+         "optional": true
         }
        ],
-       "returns": "None",
-       "doc": "Call handler(method, path, status) after every answer, for a log. None removes it.",
+       "returns": "Response",
+       "doc": "PUT request with a body (content type default text/plain).",
        "static": false,
-       "sig": "@Http.Client.on_log(function | None) -> None"
+       "sig": "@Http.Client.put(str, str | bytes | list[int]?, str?, dict?, dict?) -> Response"
       },
       {
-       "name": "on_error",
+       "name": "patch",
        "params": [
         {
-         "name": "handler",
-         "type": "function | None",
+         "name": "path",
+         "type": "str",
          "optional": false
+        },
+        {
+         "name": "body",
+         "type": "str | bytes | list[int]",
+         "optional": true
+        },
+        {
+         "name": "content_type",
+         "type": "str",
+         "optional": true
+        },
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": true
+        },
+        {
+         "name": "query",
+         "type": "dict",
+         "optional": true
         }
        ],
-       "returns": "None",
-       "doc": "Call handler(message, path) when a request fails. None removes it.",
+       "returns": "Response",
+       "doc": "PATCH request with a body (content type default text/plain).",
        "static": false,
-       "sig": "@Http.Client.on_error(function | None) -> None"
+       "sig": "@Http.Client.patch(str, str | bytes | list[int]?, str?, dict?, dict?) -> Response"
+      },
+      {
+       "name": "remove",
+       "params": [
+        {
+         "name": "path",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "body",
+         "type": "str | bytes | list[int]",
+         "optional": true
+        },
+        {
+         "name": "content_type",
+         "type": "str",
+         "optional": true
+        },
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": true
+        },
+        {
+         "name": "query",
+         "type": "dict",
+         "optional": true
+        }
+       ],
+       "returns": "Response",
+       "doc": "DELETE request with a body (content type default text/plain).",
+       "static": false,
+       "sig": "@Http.Client.remove(str, str | bytes | list[int]?, str?, dict?, dict?) -> Response"
       },
       {
        "name": "request",
@@ -1356,7 +1312,7 @@
         },
         {
          "name": "body",
-         "type": "str | list[int]",
+         "type": "str | bytes | list[int]",
          "optional": true
         },
         {
@@ -1370,18 +1326,18 @@
          "optional": true
         },
         {
-         "name": "params",
+         "name": "query",
          "type": "dict",
          "optional": true
         }
        ],
        "returns": "Response",
-       "doc": "Send any request (Method.GET, or a str such as \"PROPFIND\").",
+       "doc": "Any method.",
        "static": false,
-       "sig": "@Http.Client.request(Method | str, str, str | list[int]?, str?, dict?, dict?) -> Response"
+       "sig": "@Http.Client.request(Method | str, str, str | bytes | list[int]?, str?, dict?, dict?) -> Response"
       },
       {
-       "name": "get",
+       "name": "post_json",
        "params": [
         {
          "name": "path",
@@ -1389,9 +1345,9 @@
          "optional": false
         },
         {
-         "name": "params",
-         "type": "dict",
-         "optional": true
+         "name": "value",
+         "type": "json",
+         "optional": false
         },
         {
          "name": "headers",
@@ -1400,193 +1356,9 @@
         }
        ],
        "returns": "Response",
-       "doc": "GET a path.",
+       "doc": "POST a value as JSON.",
        "static": false,
-       "sig": "@Http.Client.get(str, dict?, dict?) -> Response"
-      },
-      {
-       "name": "head",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "HEAD a path.",
-       "static": false,
-       "sig": "@Http.Client.head(str, dict?, dict?) -> Response"
-      },
-      {
-       "name": "options",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "OPTIONS a path.",
-       "static": false,
-       "sig": "@Http.Client.options(str, dict?, dict?) -> Response"
-      },
-      {
-       "name": "post",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "body",
-         "type": "str | list[int]",
-         "optional": true
-        },
-        {
-         "name": "content_type",
-         "type": "str",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "POST a body to a path. content_type defaults to \"text/plain; charset=utf-8\" when there is a body; for JSON pass \"application/json\".",
-       "static": false,
-       "sig": "@Http.Client.post(str, str | list[int]?, str?, dict?, dict?) -> Response"
-      },
-      {
-       "name": "put",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "body",
-         "type": "str | list[int]",
-         "optional": true
-        },
-        {
-         "name": "content_type",
-         "type": "str",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "PUT a body to a path. content_type defaults to \"text/plain; charset=utf-8\" when there is a body; for JSON pass \"application/json\".",
-       "static": false,
-       "sig": "@Http.Client.put(str, str | list[int]?, str?, dict?, dict?) -> Response"
-      },
-      {
-       "name": "patch",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "body",
-         "type": "str | list[int]",
-         "optional": true
-        },
-        {
-         "name": "content_type",
-         "type": "str",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "PATCH a body to a path. content_type defaults to \"text/plain; charset=utf-8\" when there is a body; for JSON pass \"application/json\".",
-       "static": false,
-       "sig": "@Http.Client.patch(str, str | list[int]?, str?, dict?, dict?) -> Response"
-      },
-      {
-       "name": "remove",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "body",
-         "type": "str | list[int]",
-         "optional": true
-        },
-        {
-         "name": "content_type",
-         "type": "str",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "DELETE a body to a path. content_type defaults to \"text/plain; charset=utf-8\" when there is a body; for JSON pass \"application/json\".",
-       "static": false,
-       "sig": "@Http.Client.remove(str, str | list[int]?, str?, dict?, dict?) -> Response"
+       "sig": "@Http.Client.post_json(str, json, dict?) -> Response"
       },
       {
        "name": "post_form",
@@ -1605,17 +1377,12 @@
          "name": "headers",
          "type": "dict",
          "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
         }
        ],
        "returns": "Response",
-       "doc": "POST a form as application/x-www-form-urlencoded. fields is a dict from name to text.",
+       "doc": "POST a dict as an urlencoded form.",
        "static": false,
-       "sig": "@Http.Client.post_form(str, dict, dict?, dict?) -> Response"
+       "sig": "@Http.Client.post_form(str, dict, dict?) -> Response"
       },
       {
        "name": "post_multipart",
@@ -1634,51 +1401,12 @@
          "name": "headers",
          "type": "dict",
          "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
         }
        ],
        "returns": "Response",
-       "doc": "POST a multipart form (text fields and file uploads) made of FormItem objects.",
+       "doc": "POST a multipart form: a list of FormItem.",
        "static": false,
-       "sig": "@Http.Client.post_multipart(str, list[FormItem], dict?, dict?) -> Response"
-      },
-      {
-       "name": "upload",
-       "params": [
-        {
-         "name": "path",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "next",
-         "type": "function",
-         "optional": false
-        },
-        {
-         "name": "content_type",
-         "type": "str",
-         "optional": true
-        },
-        {
-         "name": "method",
-         "type": "Method | str",
-         "optional": true
-        },
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "Response",
-       "doc": "Send a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or \"\" ends the body. method is POST (default), PUT or PATCH.",
-       "static": false,
-       "sig": "@Http.Client.upload(str, function, str?, Method | str?, dict?) -> Response"
+       "sig": "@Http.Client.post_multipart(str, list[FormItem], dict?) -> Response"
       },
       {
        "name": "download",
@@ -1697,49 +1425,12 @@
          "name": "headers",
          "type": "dict",
          "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
         }
        ],
        "returns": "Response",
-       "doc": "GET a path and write the body to a file as it arrives (the Response's body is then empty).",
+       "doc": "GET a body straight into a file (the Response has no body). A status of 400 or more raises IOError and leaves no file.",
        "static": false,
-       "sig": "@Http.Client.download(str, str, dict?, dict?) -> Response"
-      },
-      {
-       "name": "base_url",
-       "params": [],
-       "returns": "str",
-       "doc": "The address this client talks to, without the path prefix.",
-       "static": false,
-       "sig": "@Http.Client.base_url() -> str"
-      },
-      {
-       "name": "host",
-       "params": [],
-       "returns": "str",
-       "doc": "The server's host name.",
-       "static": false,
-       "sig": "@Http.Client.host() -> str"
-      },
-      {
-       "name": "port",
-       "params": [],
-       "returns": "int",
-       "doc": "The server's port.",
-       "static": false,
-       "sig": "@Http.Client.port() -> int"
-      },
-      {
-       "name": "is_connected",
-       "params": [],
-       "returns": "bool",
-       "doc": "True while the connection of the last request is still open.",
-       "static": false,
-       "sig": "@Http.Client.is_connected() -> bool"
+       "sig": "@Http.Client.download(str, str, dict?) -> Response"
       },
       {
        "name": "stream",
@@ -1750,35 +1441,20 @@
          "optional": false
         },
         {
-         "name": "method",
-         "type": "Method | str",
-         "optional": true
-        },
-        {
-         "name": "body",
-         "type": "str | list[int]",
-         "optional": true
-        },
-        {
-         "name": "content_type",
-         "type": "str",
+         "name": "query",
+         "type": "dict",
          "optional": true
         },
         {
          "name": "headers",
          "type": "dict",
          "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
         }
        ],
        "returns": "ResponseStream",
-       "doc": "Send a request (default GET) on a connection of its own and return as soon as the headers arrive; the body is then read with read(). For large or endless answers.",
+       "doc": "GET and return as soon as the headers are in; read the body with read().",
        "static": false,
-       "sig": "@Http.Client.stream(str, Method | str?, str | list[int]?, str?, dict?, dict?) -> ResponseStream"
+       "sig": "@Http.Client.stream(str, dict?, dict?) -> ResponseStream"
       },
       {
        "name": "events",
@@ -1792,22 +1468,205 @@
          "name": "headers",
          "type": "dict",
          "optional": true
-        },
-        {
-         "name": "params",
-         "type": "dict",
-         "optional": true
-        },
-        {
-         "name": "reconnect",
-         "type": "bool",
-         "optional": true
         }
        ],
        "returns": "EventStream",
-       "doc": "Open a stream of server-sent events (text/event-stream) on a connection of its own. With reconnect true, a stream that ends is opened again from the last event id.",
+       "doc": "GET an event stream (text/event-stream); read it with next().",
        "static": false,
-       "sig": "@Http.Client.events(str, dict?, dict?, bool?) -> EventStream"
+       "sig": "@Http.Client.events(str, dict?) -> EventStream"
+      },
+      {
+       "name": "set_timeout",
+       "params": [
+        {
+         "name": "seconds",
+         "type": "float",
+         "optional": false
+        },
+        {
+         "name": "connect",
+         "type": "float",
+         "optional": true
+        }
+       ],
+       "returns": "None",
+       "doc": "Seconds a connect, a send or one wait for the answer may take (default 30; a negative value waits for ever). TimeoutError when it runs out.",
+       "static": false,
+       "sig": "@Http.Client.set_timeout(float, float?) -> None"
+      },
+      {
+       "name": "set_verify",
+       "params": [
+        {
+         "name": "on",
+         "type": "bool",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Check the server's certificate and host name (default true). false turns both off: only for tests.",
+       "static": false,
+       "sig": "@Http.Client.set_verify(bool) -> None"
+      },
+      {
+       "name": "set_ca_pem",
+       "params": [
+        {
+         "name": "pem",
+         "type": "str",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Trust this certificate authority (PEM text) instead of the system's.",
+       "static": false,
+       "sig": "@Http.Client.set_ca_pem(str) -> None"
+      },
+      {
+       "name": "set_ca_file",
+       "params": [
+        {
+         "name": "path",
+         "type": "str",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Trust the certificates of a PEM file instead of the system's.",
+       "static": false,
+       "sig": "@Http.Client.set_ca_file(str) -> None"
+      },
+      {
+       "name": "set_certificate",
+       "params": [
+        {
+         "name": "cert_pem",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "key_pem",
+         "type": "str",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Show this certificate to servers that ask for one (mutual TLS).",
+       "static": false,
+       "sig": "@Http.Client.set_certificate(str, str) -> None"
+      },
+      {
+       "name": "set_bearer_token",
+       "params": [
+        {
+         "name": "token",
+         "type": "str",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Send Authorization: Bearer <token> with every request.",
+       "static": false,
+       "sig": "@Http.Client.set_bearer_token(str) -> None"
+      },
+      {
+       "name": "set_basic_auth",
+       "params": [
+        {
+         "name": "user",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "password",
+         "type": "str",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Send Authorization: Basic with every request.",
+       "static": false,
+       "sig": "@Http.Client.set_basic_auth(str, str) -> None"
+      },
+      {
+       "name": "set_default_headers",
+       "params": [
+        {
+         "name": "headers",
+         "type": "dict",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Headers sent with every request (a request's own header of the same name wins).",
+       "static": false,
+       "sig": "@Http.Client.set_default_headers(dict) -> None"
+      },
+      {
+       "name": "set_follow_redirects",
+       "params": [
+        {
+         "name": "on",
+         "type": "bool",
+         "optional": false
+        },
+        {
+         "name": "max",
+         "type": "int",
+         "optional": true
+        }
+       ],
+       "returns": "None",
+       "doc": "Follow 301, 302, 303, 307 and 308 (default true, at most 5). A redirect to another host drops Authorization and Cookie; https to http is never followed.",
+       "static": false,
+       "sig": "@Http.Client.set_follow_redirects(bool, int?) -> None"
+      },
+      {
+       "name": "set_max_body",
+       "params": [
+        {
+         "name": "bytes",
+         "type": "int",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "The largest answer body accepted (default 256 MiB); a bigger one raises IOError.",
+       "static": false,
+       "sig": "@Http.Client.set_max_body(int) -> None"
+      },
+      {
+       "name": "set_family",
+       "params": [
+        {
+         "name": "family",
+         "type": "Family",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Use IPv4 or IPv6 only.",
+       "static": false,
+       "sig": "@Http.Client.set_family(Family) -> None"
+      },
+      {
+       "name": "set_tls_versions",
+       "params": [
+        {
+         "name": "lowest",
+         "type": "TlsVersion",
+         "optional": false
+        },
+        {
+         "name": "highest",
+         "type": "TlsVersion",
+         "optional": true
+        }
+       ],
+       "returns": "None",
+       "doc": "Limit the TLS protocol versions.",
+       "static": false,
+       "sig": "@Http.Client.set_tls_versions(TlsVersion, TlsVersion?) -> None"
       }
      ],
      "statics": [],
@@ -1816,7 +1675,7 @@
     },
     {
      "name": "ResponseStream",
-     "doc": "The answer to a request whose body is read piece by piece (Client.stream). Fields: status, ok, reason, headers.",
+     "doc": "A body read piece by piece: client.stream(path). Fields status, ok, headers.",
      "parent": null,
      "resource": true,
      "constructor": null,
@@ -1841,13 +1700,13 @@
        "name": "read",
        "params": [
         {
-         "name": "size",
+         "name": "max",
          "type": "int",
          "optional": true
         }
        ],
        "returns": "str",
-       "doc": "The next piece of the body, up to size bytes (default 8192). \"\" at the end.",
+       "doc": "The next piece of the body (at most max bytes, default 16384); \"\" at the end.",
        "static": false,
        "sig": "@Http.ResponseStream.read(int?) -> str"
       },
@@ -1855,15 +1714,15 @@
        "name": "read_bytes",
        "params": [
         {
-         "name": "size",
+         "name": "max",
          "type": "int",
          "optional": true
         }
        ],
-       "returns": "list[int]",
-       "doc": "The next piece of the body as bytes. An empty list at the end.",
+       "returns": "bytes",
+       "doc": "Like read, as bytes.",
        "static": false,
-       "sig": "@Http.ResponseStream.read_bytes(int?) -> list[int]"
+       "sig": "@Http.ResponseStream.read_bytes(int?) -> bytes"
       },
       {
        "name": "read_all",
@@ -1877,7 +1736,7 @@
        "name": "ended",
        "params": [],
        "returns": "bool",
-       "doc": "True once the whole body was read.",
+       "doc": "True when the whole body was read.",
        "static": false,
        "sig": "@Http.ResponseStream.ended() -> bool"
       }
@@ -1888,7 +1747,7 @@
     },
     {
      "name": "EventStream",
-     "doc": "Server-sent events from a server (Client.events). Fields: status, ok, headers.",
+     "doc": "Server-sent events: client.events(path). Fields status, headers.",
      "parent": null,
      "resource": true,
      "constructor": null,
@@ -1913,17 +1772,9 @@
        "name": "next",
        "params": [],
        "returns": "ServerEvent | None",
-       "doc": "The next event as a ServerEvent (event is \"message\" unless the server names one). None when the stream has ended. Waits for an event; raises TimeoutError after the client's read timeout.",
+       "doc": "The next event, or None when the stream ended.",
        "static": false,
        "sig": "@Http.EventStream.next() -> ServerEvent | None"
-      },
-      {
-       "name": "last_id",
-       "params": [],
-       "returns": "str",
-       "doc": "The id of the last event received.",
-       "static": false,
-       "sig": "@Http.EventStream.last_id() -> str"
       }
      ],
      "statics": [],
@@ -1932,7 +1783,7 @@
     },
     {
      "name": "Request",
-     "doc": "What a server handler receives. Fields: method (an Http.Method), path, target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route), matches (list of the groups of a regular-expression route), form (dict of the text fields of a multipart form), files (dict from field name to FormItem), is_multipart, ranges (list of [first, last] of a Range header), remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).",
+     "doc": "What a server handler receives. Fields: method (an Http.Method, or the str of an unknown verb), path (decoded), target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route; \"*\" for the rest of a /dir/* route), cookies (dict), matches (list of the groups of a regular-expression route), form (dict of the text fields of a urlencoded or multipart form), files (dict from field name to FormItem), is_multipart, ranges, remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).",
      "parent": null,
      "resource": false,
      "constructor": null,
@@ -1971,21 +1822,238 @@
        "sig": "@Http.Request.has_header(str) -> bool"
       },
       {
+       "name": "query_value",
+       "params": [
+        {
+         "name": "name",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "fallback",
+         "type": "str",
+         "optional": true
+        }
+       ],
+       "returns": "str",
+       "doc": "One entry of request.query (fallback, default \"\", when it is absent).",
+       "static": false,
+       "sig": "@Http.Request.query_value(str, str?) -> str"
+      },
+      {
+       "name": "param",
+       "params": [
+        {
+         "name": "name",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "fallback",
+         "type": "str",
+         "optional": true
+        }
+       ],
+       "returns": "str",
+       "doc": "One entry of request.params (fallback, default \"\", when it is absent).",
+       "static": false,
+       "sig": "@Http.Request.param(str, str?) -> str"
+      },
+      {
+       "name": "cookie",
+       "params": [
+        {
+         "name": "name",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "fallback",
+         "type": "str",
+         "optional": true
+        }
+       ],
+       "returns": "str",
+       "doc": "One entry of request.cookies (fallback, default \"\", when it is absent).",
+       "static": false,
+       "sig": "@Http.Request.cookie(str, str?) -> str"
+      },
+      {
+       "name": "form_value",
+       "params": [
+        {
+         "name": "name",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "fallback",
+         "type": "str",
+         "optional": true
+        }
+       ],
+       "returns": "str",
+       "doc": "One entry of request.form (fallback, default \"\", when it is absent).",
+       "static": false,
+       "sig": "@Http.Request.form_value(str, str?) -> str"
+      },
+      {
        "name": "bytes",
        "params": [],
-       "returns": "list[int]",
+       "returns": "bytes",
        "doc": "The body as bytes.",
        "static": false,
-       "sig": "@Http.Request.bytes() -> list[int]"
+       "sig": "@Http.Request.bytes() -> bytes"
+      },
+      {
+       "name": "json",
+       "params": [],
+       "returns": "any",
+       "doc": "The body parsed as JSON (a ValueError for text that is not JSON).",
+       "static": false,
+       "sig": "@Http.Request.json() -> any"
       }
      ],
      "statics": [],
      "constants": [],
-     "properties": []
+     "properties": [
+      {
+       "name": "path",
+       "type": "str",
+       "doc": "Request field path.",
+       "readonly": true
+      },
+      {
+       "name": "target",
+       "type": "str",
+       "doc": "Request field target.",
+       "readonly": true
+      },
+      {
+       "name": "version",
+       "type": "str",
+       "doc": "Request field version.",
+       "readonly": true
+      },
+      {
+       "name": "matched_route",
+       "type": "str",
+       "doc": "Request field matched_route.",
+       "readonly": true
+      },
+      {
+       "name": "body",
+       "type": "str",
+       "doc": "Request field body.",
+       "readonly": true
+      },
+      {
+       "name": "remote_addr",
+       "type": "str",
+       "doc": "Request field remote_addr.",
+       "readonly": true
+      },
+      {
+       "name": "local_addr",
+       "type": "str",
+       "doc": "Request field local_addr.",
+       "readonly": true
+      },
+      {
+       "name": "sni",
+       "type": "str",
+       "doc": "Request field sni.",
+       "readonly": true
+      },
+      {
+       "name": "remote_port",
+       "type": "int",
+       "doc": "Request field remote_port.",
+       "readonly": true
+      },
+      {
+       "name": "local_port",
+       "type": "int",
+       "doc": "Request field local_port.",
+       "readonly": true
+      },
+      {
+       "name": "is_multipart",
+       "type": "bool",
+       "doc": "True for a multipart/form-data body.",
+       "readonly": true
+      },
+      {
+       "name": "method",
+       "type": "any",
+       "doc": "Request field method (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "headers",
+       "type": "any",
+       "doc": "Request field headers (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "trailers",
+       "type": "any",
+       "doc": "Request field trailers (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "query",
+       "type": "any",
+       "doc": "Request field query (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "params",
+       "type": "any",
+       "doc": "Request field params (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "cookies",
+       "type": "any",
+       "doc": "Request field cookies (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "matches",
+       "type": "any",
+       "doc": "Request field matches (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "form",
+       "type": "any",
+       "doc": "Request field form (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "files",
+       "type": "any",
+       "doc": "Request field files (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "ranges",
+       "type": "any",
+       "doc": "Request field ranges (see the class text).",
+       "readonly": true
+      },
+      {
+       "name": "client_cert",
+       "type": "any",
+       "doc": "Request field client_cert (see the class text).",
+       "readonly": true
+      }
+     ]
     },
     {
      "name": "ServerResponse",
-     "doc": "The answer a server handler fills in. Fields you may change: status (int, default 200), body (str or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_header, set_redirect, set_file, set_stream, set_events. In log and error functions it shows the answer as it stands.",
+     "doc": "The answer a server handler fills in. Fields you may change: status (int, default 200), body (str, bytes or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_json, set_header, set_cookie, set_redirect, set_file, set_stream, set_events.",
      "parent": null,
      "resource": false,
      "constructor": null,
@@ -1995,7 +2063,7 @@
        "params": [
         {
          "name": "body",
-         "type": "str | list[int]",
+         "type": "str | bytes | list[int]",
          "optional": false
         },
         {
@@ -2005,9 +2073,28 @@
         }
        ],
        "returns": "None",
-       "doc": "Set the body and its content type (default \"text/plain; charset=utf-8\"). For JSON use \"application/json\".",
+       "doc": "Set the body and its content type (default \"text/plain; charset=utf-8\").",
        "static": false,
-       "sig": "@Http.ServerResponse.set_content(str | list[int], str?) -> None"
+       "sig": "@Http.ServerResponse.set_content(str | bytes | list[int], str?) -> None"
+      },
+      {
+       "name": "set_json",
+       "params": [
+        {
+         "name": "value",
+         "type": "json",
+         "optional": false
+        },
+        {
+         "name": "status",
+         "type": "int",
+         "optional": true
+        }
+       ],
+       "returns": "None",
+       "doc": "Answer with a value as JSON text (content type application/json) and, when given, this status.",
+       "static": false,
+       "sig": "@Http.ServerResponse.set_json(json, int?) -> None"
       },
       {
        "name": "set_header",
@@ -2024,9 +2111,53 @@
         }
        ],
        "returns": "None",
-       "doc": "Set one header, replacing the same name.",
+       "doc": "Set one header, replacing the same name. A name or value with a line break raises ValueError.",
        "static": false,
        "sig": "@Http.ServerResponse.set_header(str, str) -> None"
+      },
+      {
+       "name": "set_cookie",
+       "params": [
+        {
+         "name": "name",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "value",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "max_age",
+         "type": "int",
+         "optional": true
+        },
+        {
+         "name": "path",
+         "type": "str",
+         "optional": true
+        },
+        {
+         "name": "http_only",
+         "type": "bool",
+         "optional": true
+        },
+        {
+         "name": "secure",
+         "type": "bool",
+         "optional": true
+        },
+        {
+         "name": "same_site",
+         "type": "str",
+         "optional": true
+        }
+       ],
+       "returns": "None",
+       "doc": "Add a Set-Cookie header. path defaults to \"/\"; same_site is \"Lax\", \"Strict\" or \"None\".",
+       "static": false,
+       "sig": "@Http.ServerResponse.set_cookie(str, str, int?, str?, bool?, bool?, str?) -> None"
       },
       {
        "name": "set_redirect",
@@ -2062,7 +2193,7 @@
         }
        ],
        "returns": "None",
-       "doc": "Answer with the content of a file, sent without loading it into the program. The content type comes from the extension unless given.",
+       "doc": "Answer with the content of a file, sent in pieces without loading it into the program (Range and ETag are served). The content type comes from the extension unless given.",
        "static": false,
        "sig": "@Http.ServerResponse.set_file(str, str?) -> None"
       },
@@ -2081,7 +2212,7 @@
         }
        ],
        "returns": "None",
-       "doc": "Answer with a body made piece by piece (chunked): next() is called again and again and returns a str or list[int]; None or \"\" ends the body. The pieces are sent as they are made.",
+       "doc": "Answer with a body made piece by piece (chunked): next() is called again and again and returns a str, bytes or list[int]; None or \"\" ends the body. A piece is sent when it is made; the connection's task waits meanwhile, so other requests are served.",
        "static": false,
        "sig": "@Http.ServerResponse.set_stream(function, str?) -> None"
       },
@@ -2102,11 +2233,36 @@
      ],
      "statics": [],
      "constants": [],
-     "properties": []
+     "properties": [
+      {
+       "name": "status",
+       "type": "int",
+       "doc": "The status code (default 200).",
+       "readonly": false
+      },
+      {
+       "name": "body",
+       "type": "any",
+       "doc": "The body: str, bytes or list[int].",
+       "readonly": false
+      },
+      {
+       "name": "content_type",
+       "type": "str",
+       "doc": "The Content-Type header value.",
+       "readonly": false
+      },
+      {
+       "name": "headers",
+       "type": "any",
+       "doc": "The extra headers: a dict from str to str.",
+       "readonly": false
+      }
+     ]
     },
     {
      "name": "Server",
-     "doc": "An HTTP or HTTPS server. Handlers are y-- functions handler(request, response): they read the Request and fill in the ServerResponse (status, body, content_type, headers, or one of its methods). They run on the program's thread, one at a time, so they may use any variable. An error in a handler is printed and the client gets a 500; the server goes on. The server stops, and its thread ends, when the last reference to it dies, or with close().",
+     "doc": "An HTTP or HTTPS server. Handlers are y-- functions handler(request, response). Every connection is a y-- task (keep-alive loop inside), so in a native program every worker serves requests and a handler may use tasks, channels and the other libraries. A handler that fails gives the client a 500; the server goes on. The server stops when the last reference dies, or with stop().",
      "parent": null,
      "resource": true,
      "constructor": {
@@ -2156,30 +2312,6 @@
        "sig": "@Http.Server.closed() -> bool"
       },
       {
-       "name": "route",
-       "params": [
-        {
-         "name": "method",
-         "type": "Method",
-         "optional": false
-        },
-        {
-         "name": "pattern",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "handler",
-         "type": "function",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Answer requests of one method whose path matches pattern with handler(request, response). A part \":name\" matches one path segment and arrives in request.params; a pattern with regular-expression syntax gives request.matches. GET, POST, PUT, PATCH, DELETE and OPTIONS can be routed (a GET route also answers HEAD).",
-       "static": false,
-       "sig": "@Http.Server.route(Method, str, function) -> None"
-      },
-      {
        "name": "get",
        "params": [
         {
@@ -2194,7 +2326,7 @@
         }
        ],
        "returns": "None",
-       "doc": "route(Method.GET, pattern, handler).",
+       "doc": "Route GET requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).",
        "static": false,
        "sig": "@Http.Server.get(str, function) -> None"
       },
@@ -2213,7 +2345,7 @@
         }
        ],
        "returns": "None",
-       "doc": "route(Method.POST, pattern, handler).",
+       "doc": "Route POST requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).",
        "static": false,
        "sig": "@Http.Server.post(str, function) -> None"
       },
@@ -2232,7 +2364,7 @@
         }
        ],
        "returns": "None",
-       "doc": "route(Method.PUT, pattern, handler).",
+       "doc": "Route PUT requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).",
        "static": false,
        "sig": "@Http.Server.put(str, function) -> None"
       },
@@ -2251,28 +2383,9 @@
         }
        ],
        "returns": "None",
-       "doc": "route(Method.PATCH, pattern, handler).",
+       "doc": "Route PATCH requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).",
        "static": false,
        "sig": "@Http.Server.patch(str, function) -> None"
-      },
-      {
-       "name": "remove",
-       "params": [
-        {
-         "name": "pattern",
-         "type": "str",
-         "optional": false
-        },
-        {
-         "name": "handler",
-         "type": "function",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "route(Method.DELETE, pattern, handler).",
-       "static": false,
-       "sig": "@Http.Server.remove(str, function) -> None"
       },
       {
        "name": "options",
@@ -2289,9 +2402,90 @@
         }
        ],
        "returns": "None",
-       "doc": "route(Method.OPTIONS, pattern, handler).",
+       "doc": "Route OPTIONS requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).",
        "static": false,
        "sig": "@Http.Server.options(str, function) -> None"
+      },
+      {
+       "name": "head",
+       "params": [
+        {
+         "name": "pattern",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "handler",
+         "type": "function",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Route HEAD requests whose path matches the pattern (\"/users/:id\" fills request.params; \"/files/*\" takes the rest; a pattern with ( ) is a regular expression whose groups go to request.matches) to handler(request, response).",
+       "static": false,
+       "sig": "@Http.Server.head(str, function) -> None"
+      },
+      {
+       "name": "remove",
+       "params": [
+        {
+         "name": "pattern",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "handler",
+         "type": "function",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Route DELETE requests (delete is a keyword).",
+       "static": false,
+       "sig": "@Http.Server.remove(str, function) -> None"
+      },
+      {
+       "name": "route",
+       "params": [
+        {
+         "name": "method",
+         "type": "Method | str",
+         "optional": false
+        },
+        {
+         "name": "pattern",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "handler",
+         "type": "function",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Route any method (an Http.Method member or a str such as \"PROPFIND\").",
+       "static": false,
+       "sig": "@Http.Server.route(Method | str, str, function) -> None"
+      },
+      {
+       "name": "mount",
+       "params": [
+        {
+         "name": "prefix",
+         "type": "str",
+         "optional": false
+        },
+        {
+         "name": "dir",
+         "type": "str",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Serve the files of a folder under a url prefix (GET and HEAD; index.html for a folder; Range and ETag). A path that leaves the folder (\"..\", a symbolic link out of it) is never served.",
+       "static": false,
+       "sig": "@Http.Server.mount(str, str) -> None"
       },
       {
        "name": "before_routing",
@@ -2303,7 +2497,7 @@
         }
        ],
        "returns": "None",
-       "doc": "Run handler(request, response) for every request before a route is looked up (for login checks, CORS, redirects). Return HookResult.HANDLED after filling in the response, or HookResult.UNHANDLED (or None) to let the request go on; headers set on the response are kept then.",
+       "doc": "A function (request, response) called before the route is looked up (middleware). It returns Http.HookResult.HANDLED when it filled the response in; then nothing else runs for the request.",
        "static": false,
        "sig": "@Http.Server.before_routing(function) -> None"
       },
@@ -2317,23 +2511,9 @@
         }
        ],
        "returns": "None",
-       "doc": "Like before_routing, but it runs only when a route matched, just before its handler.",
+       "doc": "A function (request, response) called before the route's handler (middleware). It returns Http.HookResult.HANDLED when it filled the response in; then nothing else runs for the request.",
        "static": false,
        "sig": "@Http.Server.before_handler(function) -> None"
-      },
-      {
-       "name": "on_error",
-       "params": [
-        {
-         "name": "handler",
-         "type": "function",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Run handler(request, response) for every answer with status 400 or more (no route, a failed handler, a too large body); response shows the plain answer, change its body to send another page.",
-       "static": false,
-       "sig": "@Http.Server.on_error(function) -> None"
       },
       {
        "name": "after_routing",
@@ -2345,12 +2525,12 @@
         }
        ],
        "returns": "None",
-       "doc": "Run handler(request, response) after the handler of every request; response is the answer about to be sent, add headers or change it.",
+       "doc": "A function (request, response) that may change the answer after the handler.",
        "static": false,
        "sig": "@Http.Server.after_routing(function) -> None"
       },
       {
-       "name": "on_file_request",
+       "name": "on_error",
        "params": [
         {
          "name": "handler",
@@ -2359,37 +2539,9 @@
         }
        ],
        "returns": "None",
-       "doc": "Run handler(request, response) when a file of a mounted folder is sent (for example to add Cache-Control).",
+       "doc": "A function (request, response) that may change an answer with a status of 400 or more and no body.",
        "static": false,
-       "sig": "@Http.Server.on_file_request(function) -> None"
-      },
-      {
-       "name": "on_log",
-       "params": [
-        {
-         "name": "handler",
-         "type": "function",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Run handler(request, response) after every answered request, for an access log (changes to response are ignored).",
-       "static": false,
-       "sig": "@Http.Server.on_log(function) -> None"
-      },
-      {
-       "name": "on_log_uncompressed",
-       "params": [
-        {
-         "name": "handler",
-         "type": "function",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Like on_log, but it runs before the answer is compressed.",
-       "static": false,
-       "sig": "@Http.Server.on_log_uncompressed(function) -> None"
+       "sig": "@Http.Server.on_error(function) -> None"
       },
       {
        "name": "on_exception",
@@ -2401,12 +2553,12 @@
         }
        ],
        "returns": "None",
-       "doc": "Run handler(request, response, message) when a handler or hook raises an error, instead of the plain 500 page: fill in response. The error is printed too.",
+       "doc": "A function (request, response, error_text) that builds the page when a handler failed (status 500 to start with).",
        "static": false,
        "sig": "@Http.Server.on_exception(function) -> None"
       },
       {
-       "name": "on_network_error",
+       "name": "on_log",
        "params": [
         {
          "name": "handler",
@@ -2415,61 +2567,163 @@
         }
        ],
        "returns": "None",
-       "doc": "Run handler(message) when a connection fails below HTTP (a broken read, a bad TLS handshake).",
+       "doc": "A function (request, response) called after the answer was sent; it only looks.",
        "static": false,
-       "sig": "@Http.Server.on_network_error(function) -> None"
+       "sig": "@Http.Server.on_log(function) -> None"
       },
       {
-       "name": "on_expect_continue",
+       "name": "use",
        "params": [
         {
-         "name": "handler",
+         "name": "middleware",
          "type": "function",
          "optional": false
         }
        ],
        "returns": "None",
-       "doc": "Run handler(request) when a client asks \"Expect: 100-continue\" before it sends a large body. Return the status: Status.CONTINUE to accept the body, or for example Status.EXPECTATION_FAILED or Status.PAYLOAD_TOO_LARGE to refuse.",
+       "doc": "Alias of before_handler: a middleware (request, response) that returns Http.HookResult.HANDLED to answer by itself.",
        "static": false,
-       "sig": "@Http.Server.on_expect_continue(function) -> None"
+       "sig": "@Http.Server.use(function) -> None"
       },
       {
-       "name": "mount",
+       "name": "set_max_body",
        "params": [
         {
-         "name": "url_prefix",
-         "type": "str",
+         "name": "value",
+         "type": "int",
          "optional": false
-        },
+        }
+       ],
+       "returns": "None",
+       "doc": "The largest request body in bytes (default 8 MiB). A bigger one is answered with 413.",
+       "static": false,
+       "sig": "@Http.Server.set_max_body(int) -> None"
+      },
+      {
+       "name": "set_max_header",
+       "params": [
         {
-         "name": "folder",
-         "type": "str",
+         "name": "value",
+         "type": "int",
          "optional": false
-        },
+        }
+       ],
+       "returns": "None",
+       "doc": "The largest request head (request line and headers) in bytes (default 16 KiB); a bigger one is answered with 431.",
+       "static": false,
+       "sig": "@Http.Server.set_max_header(int) -> None"
+      },
+      {
+       "name": "set_max_connections",
+       "params": [
         {
-         "name": "headers",
+         "name": "value",
+         "type": "int",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "The most connections at the same time (default 10000); one more is answered with 503 and closed.",
+       "static": false,
+       "sig": "@Http.Server.set_max_connections(int) -> None"
+      },
+      {
+       "name": "set_keep_alive",
+       "params": [
+        {
+         "name": "value",
+         "type": "float",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Seconds an idle keep-alive connection is kept (default 5).",
+       "static": false,
+       "sig": "@Http.Server.set_keep_alive(float) -> None"
+      },
+      {
+       "name": "set_header_timeout",
+       "params": [
+        {
+         "name": "value",
+         "type": "float",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Seconds a client has to send a whole request head (default 10); a slow one gets 408.",
+       "static": false,
+       "sig": "@Http.Server.set_header_timeout(float) -> None"
+      },
+      {
+       "name": "set_read_timeout",
+       "params": [
+        {
+         "name": "value",
+         "type": "float",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Seconds the server waits for the next piece of a request body (default 30).",
+       "static": false,
+       "sig": "@Http.Server.set_read_timeout(float) -> None"
+      },
+      {
+       "name": "set_write_timeout",
+       "params": [
+        {
+         "name": "value",
+         "type": "float",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Seconds one write may wait for a slow client (default 30).",
+       "static": false,
+       "sig": "@Http.Server.set_write_timeout(float) -> None"
+      },
+      {
+       "name": "set_max_requests",
+       "params": [
+        {
+         "name": "value",
+         "type": "int",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Requests served on one connection before it is closed (default 1000).",
+       "static": false,
+       "sig": "@Http.Server.set_max_requests(int) -> None"
+      },
+      {
+       "name": "set_family",
+       "params": [
+        {
+         "name": "value",
+         "type": "Family",
+         "optional": false
+        }
+       ],
+       "returns": "None",
+       "doc": "Http.Family.IPV4, IPV6 or ANY (default) for the listening socket.",
+       "static": false,
+       "sig": "@Http.Server.set_family(Family) -> None"
+      },
+      {
+       "name": "set_default_headers",
+       "params": [
+        {
+         "name": "value",
          "type": "dict",
-         "optional": true
-        }
-       ],
-       "returns": "None",
-       "doc": "Serve the files of a folder under a url prefix (\"/\" for the whole site). headers are added to every file's answer.",
-       "static": false,
-       "sig": "@Http.Server.mount(str, str, dict?) -> None"
-      },
-      {
-       "name": "unmount",
-       "params": [
-        {
-         "name": "url_prefix",
-         "type": "str",
          "optional": false
         }
        ],
-       "returns": "bool",
-       "doc": "Stop serving a mounted folder. False when nothing was mounted there.",
+       "returns": "None",
+       "doc": "Headers added to every answer that does not set them itself (a dict from str to str).",
        "static": false,
-       "sig": "@Http.Server.unmount(str) -> bool"
+       "sig": "@Http.Server.set_default_headers(dict) -> None"
       },
       {
        "name": "set_mime_type",
@@ -2486,201 +2740,9 @@
         }
        ],
        "returns": "None",
-       "doc": "The content type for files with an extension (without the dot), for example (\"wasm\", \"application/wasm\").",
+       "doc": "The content type served for files with this extension (\"md\", \"text/markdown\").",
        "static": false,
        "sig": "@Http.Server.set_mime_type(str, str) -> None"
-      },
-      {
-       "name": "set_default_mime_type",
-       "params": [
-        {
-         "name": "content_type",
-         "type": "str",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "The content type for files with an unknown extension (default application/octet-stream).",
-       "static": false,
-       "sig": "@Http.Server.set_default_mime_type(str) -> None"
-      },
-      {
-       "name": "set_default_headers",
-       "params": [
-        {
-         "name": "headers",
-         "type": "dict",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Headers added to every answer.",
-       "static": false,
-       "sig": "@Http.Server.set_default_headers(dict) -> None"
-      },
-      {
-       "name": "set_max_body",
-       "params": [
-        {
-         "name": "bytes",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Refuse request bodies larger than this with status 413.",
-       "static": false,
-       "sig": "@Http.Server.set_max_body(int) -> None"
-      },
-      {
-       "name": "set_keep_alive",
-       "params": [
-        {
-         "name": "max_requests",
-         "type": "int",
-         "optional": false
-        },
-        {
-         "name": "idle_seconds",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How many requests one connection may carry, and how long it may stay idle between them.",
-       "static": false,
-       "sig": "@Http.Server.set_keep_alive(int, int) -> None"
-      },
-      {
-       "name": "set_read_timeout",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How long the server waits for a client to send.",
-       "static": false,
-       "sig": "@Http.Server.set_read_timeout(float) -> None"
-      },
-      {
-       "name": "set_write_timeout",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How long the server waits for a client to take data.",
-       "static": false,
-       "sig": "@Http.Server.set_write_timeout(float) -> None"
-      },
-      {
-       "name": "set_idle_interval",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How long between the checks of an idle connection.",
-       "static": false,
-       "sig": "@Http.Server.set_idle_interval(float) -> None"
-      },
-      {
-       "name": "set_no_delay",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Send small pieces at once instead of collecting them (TCP_NODELAY).",
-       "static": false,
-       "sig": "@Http.Server.set_no_delay(bool) -> None"
-      },
-      {
-       "name": "set_family",
-       "params": [
-        {
-         "name": "family",
-         "type": "Family",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Listen with IPv4 or IPv6 (default: either, as the host address says).",
-       "static": false,
-       "sig": "@Http.Server.set_family(Family) -> None"
-      },
-      {
-       "name": "set_ipv6_only",
-       "params": [
-        {
-         "name": "on",
-         "type": "bool",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "With true an IPv6 server does not also take IPv4 clients.",
-       "static": false,
-       "sig": "@Http.Server.set_ipv6_only(bool) -> None"
-      },
-      {
-       "name": "set_trusted_proxies",
-       "params": [
-        {
-         "name": "addresses",
-         "type": "list[str]",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Addresses of reverse proxies in front of the server: for requests from them, request.remote_addr is the client named in X-Forwarded-For.",
-       "static": false,
-       "sig": "@Http.Server.set_trusted_proxies(list[str]) -> None"
-      },
-      {
-       "name": "set_workers",
-       "params": [
-        {
-         "name": "count",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How many connections the server serves at the same time (each waits for the program in turn). Call before start.",
-       "static": false,
-       "sig": "@Http.Server.set_workers(int) -> None"
-      },
-      {
-       "name": "set_tls_versions",
-       "params": [
-        {
-         "name": "lowest",
-         "type": "TlsVersion",
-         "optional": false
-        },
-        {
-         "name": "highest",
-         "type": "TlsVersion",
-         "optional": true
-        }
-       ],
-       "returns": "None",
-       "doc": "Allow only TLS versions from lowest to highest (default: 1.2 and up). HTTPS servers only.",
-       "static": false,
-       "sig": "@Http.Server.set_tls_versions(TlsVersion, TlsVersion?) -> None"
       },
       {
        "name": "update_certificates",
@@ -2696,11 +2758,6 @@
          "optional": false
         },
         {
-         "name": "client_ca_pem",
-         "type": "str",
-         "optional": true
-        },
-        {
          "name": "key_password",
          "type": "str",
          "optional": true
@@ -2709,7 +2766,7 @@
        "returns": "None",
        "doc": "Replace the certificate of a running HTTPS server; new connections use it.",
        "static": false,
-       "sig": "@Http.Server.update_certificates(str, str, str?, str?) -> None"
+       "sig": "@Http.Server.update_certificates(str, str, str?) -> None"
       },
       {
        "name": "start",
@@ -2726,23 +2783,9 @@
         }
        ],
        "returns": "int",
-       "doc": "Begin to accept connections and return the port (port 0 picks a free one). Requests wait until the program calls handle() or makes a request of its own.",
+       "doc": "Start serving in the background (the connection tasks run beside the program) and return the port (port 0 picks a free one).",
        "static": false,
        "sig": "@Http.Server.start(str, int) -> int"
-      },
-      {
-       "name": "handle",
-       "params": [
-        {
-         "name": "wait",
-         "type": "float",
-         "optional": true
-        }
-       ],
-       "returns": "int",
-       "doc": "Run the functions of the requests and events that arrived; wait up to wait seconds (default 0) for the first one. Returns how many ran. Call it in the program's main loop.",
-       "static": false,
-       "sig": "@Http.Server.handle(float?) -> int"
       },
       {
        "name": "listen",
@@ -2759,23 +2802,29 @@
         }
        ],
        "returns": "None",
-       "doc": "start, then handle requests until a handler calls stop(). Blocks.",
+       "doc": "Start serving and wait here until stop() is called (by a handler or another task).",
        "static": false,
        "sig": "@Http.Server.listen(str, int) -> None"
       },
       {
        "name": "stop",
-       "params": [],
+       "params": [
+        {
+         "name": "grace",
+         "type": "float",
+         "optional": true
+        }
+       ],
        "returns": "None",
-       "doc": "Stop accepting connections. Safe to call from a handler; listen() then returns.",
+       "doc": "Stop gracefully: no new connections, idle connections end now, requests in progress finish (up to grace seconds, default 5; then the rest are cut).",
        "static": false,
-       "sig": "@Http.Server.stop() -> None"
+       "sig": "@Http.Server.stop(float?) -> None"
       },
       {
        "name": "port",
        "params": [],
        "returns": "int",
-       "doc": "The port the server listens on (0 before start).",
+       "doc": "The port the server listens on (0 before it started).",
        "static": false,
        "sig": "@Http.Server.port() -> int"
       },
@@ -2783,7 +2832,7 @@
        "name": "is_running",
        "params": [],
        "returns": "bool",
-       "doc": "True between start and stop.",
+       "doc": "True while the server accepts connections.",
        "static": false,
        "sig": "@Http.Server.is_running() -> bool"
       },
@@ -2794,6 +2843,22 @@
        "doc": "True for an HTTPS server.",
        "static": false,
        "sig": "@Http.Server.is_tls() -> bool"
+      },
+      {
+       "name": "connection_count",
+       "params": [],
+       "returns": "int",
+       "doc": "The number of open connections.",
+       "static": false,
+       "sig": "@Http.Server.connection_count() -> int"
+      },
+      {
+       "name": "served",
+       "params": [],
+       "returns": "int",
+       "doc": "The number of requests answered so far.",
+       "static": false,
+       "sig": "@Http.Server.served() -> int"
       },
       {
        "name": "websocket",
@@ -2807,37 +2872,18 @@
          "name": "handler",
          "type": "function",
          "optional": false
-        },
-        {
-         "name": "protocols",
-         "type": "list[str]",
-         "optional": true
         }
        ],
        "returns": "None",
-       "doc": "Accept WebSocket connections on a path. handler(connection, event, data) runs on the program's thread: event is a WebSocketEvent: OPEN (data None), TEXT (data is a str), BINARY (data is a list[int]) or CLOSE (data None). protocols are the sub-protocols the server accepts; the first one the client also offers is chosen.",
+       "doc": "Accept WebSocket upgrades on a path. handler(connection, event, data) is called in the connection's task: event is an Http.WebSocketEvent (OPEN with data None, TEXT with a str, BINARY with bytes, CLOSE with the close code); the handler may block (it only holds up this connection).",
        "static": false,
-       "sig": "@Http.Server.websocket(str, function, list[str]?) -> None"
-      },
-      {
-       "name": "set_websocket_ping",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How often the server pings its WebSocket clients to keep the connections alive (0: never).",
-       "static": false,
-       "sig": "@Http.Server.set_websocket_ping(int) -> None"
+       "sig": "@Http.Server.websocket(str, function) -> None"
       },
       {
        "name": "connections",
        "params": [],
        "returns": "list[WebSocketConnection]",
-       "doc": "The WebSocket connections that are open now, for sending one message to all of them.",
+       "doc": "The open WebSocket connections of this server.",
        "static": false,
        "sig": "@Http.Server.connections() -> list[WebSocketConnection]"
       }
@@ -2848,7 +2894,7 @@
     },
     {
      "name": "WebSocketConnection",
-     "doc": "One client connected to a WebSocket route of a Server. Field: request (the Request that opened it). Given to the route's handler. close() disconnects it too.",
+     "doc": "One WebSocket connection of a server (the first argument of a websocket handler). send and disconnect may be called from any task; messages are sent in order. Field request: the Request of the upgrade.",
      "parent": null,
      "resource": true,
      "constructor": null,
@@ -2878,24 +2924,38 @@
          "optional": false
         }
        ],
-       "returns": "None",
-       "doc": "Send a text message to this client.",
+       "returns": "bool",
+       "doc": "Send a text message. False when the connection is closed.",
        "static": false,
-       "sig": "@Http.WebSocketConnection.send(str) -> None"
+       "sig": "@Http.WebSocketConnection.send(str) -> bool"
       },
       {
        "name": "send_bytes",
        "params": [
         {
          "name": "data",
-         "type": "list[int]",
+         "type": "bytes | list[int] | str",
          "optional": false
         }
        ],
-       "returns": "None",
-       "doc": "Send a binary message to this client.",
+       "returns": "bool",
+       "doc": "Send a binary message.",
        "static": false,
-       "sig": "@Http.WebSocketConnection.send_bytes(list[int]) -> None"
+       "sig": "@Http.WebSocketConnection.send_bytes(bytes | list[int] | str) -> bool"
+      },
+      {
+       "name": "ping",
+       "params": [
+        {
+         "name": "data",
+         "type": "str",
+         "optional": true
+        }
+       ],
+       "returns": "bool",
+       "doc": "Send a ping.",
+       "static": false,
+       "sig": "@Http.WebSocketConnection.ping(str?) -> bool"
       },
       {
        "name": "disconnect",
@@ -2912,7 +2972,7 @@
         }
        ],
        "returns": "None",
-       "doc": "Close the connection from the server's side (code default CloseCode.NORMAL); returns at once. The handler then gets the CLOSE event.",
+       "doc": "Close the connection with a close code (default 1000) and a reason.",
        "static": false,
        "sig": "@Http.WebSocketConnection.disconnect(int?, str?) -> None"
       },
@@ -2920,18 +2980,25 @@
        "name": "is_open",
        "params": [],
        "returns": "bool",
-       "doc": "True while the client is connected.",
+       "doc": "True while the connection is open.",
        "static": false,
        "sig": "@Http.WebSocketConnection.is_open() -> bool"
       }
      ],
      "statics": [],
      "constants": [],
-     "properties": []
+     "properties": [
+      {
+       "name": "request",
+       "type": "any",
+       "doc": "The Request of the upgrade.",
+       "readonly": true
+      }
+     ]
     },
     {
      "name": "WebSocketMessage",
-     "doc": "A message read from a WebSocket: the fields type (WebSocketEvent.TEXT or BINARY) and data (a str, or a list[int]).",
+     "doc": "A message a WebSocketClient read: type (an Http.WebSocketEvent: TEXT or BINARY) and data (a str or bytes).",
      "parent": null,
      "resource": false,
      "constructor": null,
@@ -2942,7 +3009,7 @@
     },
     {
      "name": "WebSocketClient",
-     "doc": "A WebSocket connection to a server: WebSocketClient(\"ws://host/path\"), settings, then connect(). It is closed when the last reference dies, or with close().",
+     "doc": "A WebSocket client: Http.WebSocketClient(\"ws://host/path\"); connect(), send(...), read(). \"wss://\" is TLS with the certificate checked unless set_verify(false).",
      "parent": null,
      "resource": true,
      "constructor": {
@@ -2955,7 +3022,7 @@
        }
       ],
       "returns": "WebSocketClient",
-      "doc": "url is \"ws://host:port/path\" or \"wss://host:port/path\". Nothing is sent until connect().",
+      "doc": "A client for a ws:// or wss:// url (not connected yet).",
       "static": false,
       "sig": "@Http.WebSocketClient(str) -> WebSocketClient"
      },
@@ -2986,51 +3053,23 @@
         }
        ],
        "returns": "None",
-       "doc": "Headers of the handshake; \"Sec-WebSocket-Protocol\" asks for sub-protocols. Before connect().",
+       "doc": "Extra headers for the upgrade request.",
        "static": false,
        "sig": "@Http.WebSocketClient.set_headers(dict) -> None"
       },
       {
-       "name": "set_read_timeout",
+       "name": "set_protocol",
        "params": [
         {
-         "name": "seconds",
-         "type": "float",
+         "name": "protocol",
+         "type": "str",
          "optional": false
         }
        ],
        "returns": "None",
-       "doc": "How long read() waits for a message (default 300). Before connect().",
+       "doc": "Offer a sub-protocol (Sec-WebSocket-Protocol).",
        "static": false,
-       "sig": "@Http.WebSocketClient.set_read_timeout(float) -> None"
-      },
-      {
-       "name": "set_write_timeout",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "float",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "How long a send may take. Before connect().",
-       "static": false,
-       "sig": "@Http.WebSocketClient.set_write_timeout(float) -> None"
-      },
-      {
-       "name": "set_ping_interval",
-       "params": [
-        {
-         "name": "seconds",
-         "type": "int",
-         "optional": false
-        }
-       ],
-       "returns": "None",
-       "doc": "Seconds between pings that keep the connection alive (0: never). Before connect().",
-       "static": false,
-       "sig": "@Http.WebSocketClient.set_ping_interval(int) -> None"
+       "sig": "@Http.WebSocketClient.set_protocol(str) -> None"
       },
       {
        "name": "set_verify",
@@ -3042,7 +3081,7 @@
         }
        ],
        "returns": "None",
-       "doc": "Check the server's certificate of a wss:// address (default true). With the check on, connect by host name: the underlying library does not match a certificate against an IP address here.",
+       "doc": "Check the server's certificate (wss only; default true).",
        "static": false,
        "sig": "@Http.WebSocketClient.set_verify(bool) -> None"
       },
@@ -3056,29 +3095,29 @@
         }
        ],
        "returns": "None",
-       "doc": "Trust the certificate authorities in this PEM text.",
+       "doc": "Trust this certificate authority (PEM text).",
        "static": false,
        "sig": "@Http.WebSocketClient.set_ca_pem(str) -> None"
       },
       {
-       "name": "set_ca_file",
+       "name": "set_timeout",
        "params": [
         {
-         "name": "file",
-         "type": "str",
+         "name": "seconds",
+         "type": "float",
          "optional": false
         }
        ],
        "returns": "None",
-       "doc": "Trust the authorities in a PEM file.",
+       "doc": "Seconds a connect or a read may wait (default 30; negative: for ever).",
        "static": false,
-       "sig": "@Http.WebSocketClient.set_ca_file(str) -> None"
+       "sig": "@Http.WebSocketClient.set_timeout(float) -> None"
       },
       {
        "name": "connect",
        "params": [],
        "returns": "None",
-       "doc": "Connect and do the handshake. Raises IOError when there is no server, the handshake is refused, or the certificate is not accepted.",
+       "doc": "Connect and do the upgrade. IOError when the server does not answer 101.",
        "static": false,
        "sig": "@Http.WebSocketClient.connect() -> None"
       },
@@ -3091,32 +3130,38 @@
          "optional": false
         }
        ],
-       "returns": "None",
+       "returns": "bool",
        "doc": "Send a text message.",
        "static": false,
-       "sig": "@Http.WebSocketClient.send(str) -> None"
+       "sig": "@Http.WebSocketClient.send(str) -> bool"
       },
       {
        "name": "send_bytes",
        "params": [
         {
          "name": "data",
-         "type": "list[int]",
+         "type": "bytes | list[int] | str",
          "optional": false
         }
        ],
-       "returns": "None",
+       "returns": "bool",
        "doc": "Send a binary message.",
        "static": false,
-       "sig": "@Http.WebSocketClient.send_bytes(list[int]) -> None"
+       "sig": "@Http.WebSocketClient.send_bytes(bytes | list[int] | str) -> bool"
       },
       {
        "name": "read",
-       "params": [],
+       "params": [
+        {
+         "name": "timeout",
+         "type": "float",
+         "optional": true
+        }
+       ],
        "returns": "WebSocketMessage | None",
-       "doc": "Wait for the next message. None when the connection has closed. Raises TimeoutError when nothing arrives within the read timeout.",
+       "doc": "The next text or binary message (pings are answered inside). None once the connection closed; TimeoutError when timeout seconds pass first.",
        "static": false,
-       "sig": "@Http.WebSocketClient.read() -> WebSocketMessage | None"
+       "sig": "@Http.WebSocketClient.read(float?) -> WebSocketMessage | None"
       },
       {
        "name": "disconnect",
@@ -3133,7 +3178,7 @@
         }
        ],
        "returns": "None",
-       "doc": "Close the connection (code default CloseCode.NORMAL).",
+       "doc": "Close the connection (code default 1000).",
        "static": false,
        "sig": "@Http.WebSocketClient.disconnect(int?, str?) -> None"
       },
@@ -3141,7 +3186,7 @@
        "name": "is_open",
        "params": [],
        "returns": "bool",
-       "doc": "True while the connection is open.",
+       "doc": "True while connected.",
        "static": false,
        "sig": "@Http.WebSocketClient.is_open() -> bool"
       },
@@ -3149,7 +3194,7 @@
        "name": "protocol",
        "params": [],
        "returns": "str",
-       "doc": "The sub-protocol the server chose, or \"\".",
+       "doc": "The sub-protocol the server chose (\"\" for none).",
        "static": false,
        "sig": "@Http.WebSocketClient.protocol() -> str"
       }
@@ -3158,7 +3203,8 @@
      "constants": [],
      "properties": []
     }
-   ]
+   ],
+   "entry": "liby-http.so"
   },
   {
    "module": "Socket",
@@ -3626,7 +3672,7 @@
        "params": [
         {
          "name": "data",
-         "type": "str | list[int]",
+         "type": "str | bytes | list[int]",
          "optional": false
         },
         {
@@ -3639,14 +3685,14 @@
        "returns": "int",
        "doc": "Send data; returns how many bytes were taken (may be fewer than given).",
        "static": false,
-       "sig": "@Socket.Socket.send(str | list[int], *MessageFlag) -> int"
+       "sig": "@Socket.Socket.send(str | bytes | list[int], *MessageFlag) -> int"
       },
       {
        "name": "send_all",
        "params": [
         {
          "name": "data",
-         "type": "str | list[int]",
+         "type": "str | bytes | list[int]",
          "optional": false
         },
         {
@@ -3659,7 +3705,7 @@
        "returns": "None",
        "doc": "Send all of the data, in as many pieces as it takes.",
        "static": false,
-       "sig": "@Socket.Socket.send_all(str | list[int], *MessageFlag) -> None"
+       "sig": "@Socket.Socket.send_all(str | bytes | list[int], *MessageFlag) -> None"
       },
       {
        "name": "recv",
@@ -3749,6 +3795,44 @@
        "sig": "@Socket.Socket.read(int, float?) -> str"
       },
       {
+       "name": "read_bytes",
+       "params": [
+        {
+         "name": "size",
+         "type": "int",
+         "optional": false
+        },
+        {
+         "name": "timeout",
+         "type": "float",
+         "optional": true
+        }
+       ],
+       "returns": "bytes",
+       "doc": "Like read, but the data comes as bytes (an empty bytes: the other side closed the connection).",
+       "static": false,
+       "sig": "@Socket.Socket.read_bytes(int, float?) -> bytes"
+      },
+      {
+       "name": "read_exact",
+       "params": [
+        {
+         "name": "size",
+         "type": "int",
+         "optional": false
+        },
+        {
+         "name": "timeout",
+         "type": "float",
+         "optional": true
+        }
+       ],
+       "returns": "bytes",
+       "doc": "Exactly size bytes as bytes, waiting for all of them (IOError when the other side closes first).",
+       "static": false,
+       "sig": "@Socket.Socket.read_exact(int, float?) -> bytes"
+      },
+      {
        "name": "read_line",
        "params": [
         {
@@ -3767,7 +3851,7 @@
        "params": [
         {
          "name": "data",
-         "type": "str | list[int]",
+         "type": "str | bytes | list[int]",
          "optional": false
         },
         {
@@ -3779,7 +3863,7 @@
        "returns": "None",
        "doc": "Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.",
        "static": false,
-       "sig": "@Socket.Socket.write(str | list[int], float?) -> None"
+       "sig": "@Socket.Socket.write(str | bytes | list[int], float?) -> None"
       },
       {
        "name": "is_tls",
@@ -3794,7 +3878,7 @@
        "params": [
         {
          "name": "data",
-         "type": "str | list[int]",
+         "type": "str | bytes | list[int]",
          "optional": false
         },
         {
@@ -3812,7 +3896,7 @@
        "returns": "int",
        "doc": "Send one UDP datagram to an Address.",
        "static": false,
-       "sig": "@Socket.Socket.send_to(str | list[int], Address, *MessageFlag) -> int"
+       "sig": "@Socket.Socket.send_to(str | bytes | list[int], Address, *MessageFlag) -> int"
       },
       {
        "name": "recv_from",

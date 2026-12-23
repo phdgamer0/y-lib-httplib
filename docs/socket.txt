@@ -122,11 +122,11 @@ METHOD: Socket.connect(host: Address | str, port?: int) -> None
     Connect to a remote address: an Address, or a host (a name is looked up) and a port. With a timeout set it gives up after that long (TimeoutError); a non-blocking socket returns while the connection is under way (wait_writable, then get_option(Option.ERROR)).
 
 
-METHOD: Socket.send(data: str | list[int], *flags: MessageFlag) -> int
+METHOD: Socket.send(data: str | bytes | list[int], *flags: MessageFlag) -> int
     Send data; returns how many bytes were taken (may be fewer than given).
 
 
-METHOD: Socket.send_all(data: str | list[int], *flags: MessageFlag) -> None
+METHOD: Socket.send_all(data: str | bytes | list[int], *flags: MessageFlag) -> None
     Send all of the data, in as many pieces as it takes.
 
 
@@ -150,11 +150,19 @@ METHOD: Socket.read(size: int, timeout?: float) -> str
     Up to size bytes as a str (what arrived, at least one byte); "" means the other side closed the connection. timeout (seconds) limits the wait: TimeoutError. Inside a task the other tasks run while it waits.
 
 
+METHOD: Socket.read_bytes(size: int, timeout?: float) -> bytes
+    Like read, but the data comes as bytes (an empty bytes: the other side closed the connection).
+
+
+METHOD: Socket.read_exact(size: int, timeout?: float) -> bytes
+    Exactly size bytes as bytes, waiting for all of them (IOError when the other side closes first).
+
+
 METHOD: Socket.read_line(timeout?: float) -> str | None
     One line, without its line end (\n or \r\n); the rest stays for the next read. None at the end of the data (the other side closed). A last line without a line end is returned as it is.
 
 
-METHOD: Socket.write(data: str | list[int], timeout?: float) -> None
+METHOD: Socket.write(data: str | bytes | list[int], timeout?: float) -> None
     Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.
 
 
@@ -162,7 +170,7 @@ METHOD: Socket.is_tls() -> bool
     True for a socket made by connect_tls (the data is encrypted).
 
 
-METHOD: Socket.send_to(data: str | list[int], address: Address, *flags: MessageFlag) -> int
+METHOD: Socket.send_to(data: str | bytes | list[int], address: Address, *flags: MessageFlag) -> int
     Send one UDP datagram to an Address.
 
 

@@ -869,12 +869,12 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		}
 		return Value::None();
 	});
-	S.method("send", {{"data", "str | list[int]"}, {"*flags", "MessageFlag"}}, "int", "Send data; returns how many bytes were taken (may be fewer than given).", [](Args &a) {
+	S.method("send", {{"data", "str | bytes | list[int]"}, {"*flags", "MessageFlag"}}, "int", "Send data; returns how many bytes were taken (may be fewer than given).", [](Args &a) {
 		std::string d = dataOf(a.v(0), "Socket.Socket.send", a.line, a.col);
 		auto *s = a.handle<Sock>();
 		return Value::Int((long long)ioSend(a, s, d.data(), d.size(), (int)a.flags(1), "Socket.Socket.send"));
 	});
-	S.method("send_all", {{"data", "str | list[int]"}, {"*flags", "MessageFlag"}}, "None", "Send all of the data, in as many pieces as it takes.", [](Args &a) {
+	S.method("send_all", {{"data", "str | bytes | list[int]"}, {"*flags", "MessageFlag"}}, "None", "Send all of the data, in as many pieces as it takes.", [](Args &a) {
 		std::string d = dataOf(a.v(0), "Socket.Socket.send_all", a.line, a.col);
 		auto *s = a.handle<Sock>();
 		int flags = (int)a.flags(1) | MSG_NOSIGNAL;
@@ -917,6 +917,26 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		buf.resize(ioRecv(a, s, &buf[0], buf.size(), 0, "Socket.Socket.read"));
 		return Value::String(buf);
 	});
+	S.method("read_bytes", {{"size", "int"}, {"timeout?", "float"}}, "bytes", "Like read, but the data comes as bytes (an empty bytes: the other side closed the connection).", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		CallTimeout ct(a, 1, "Socket.Socket.read_bytes");
+		std::string buf((size_t)sizeArg(a, 0, "Socket.Socket.read_bytes"), '\0');
+		buf.resize(ioRecv(a, s, &buf[0], buf.size(), 0, "Socket.Socket.read_bytes"));
+		return bytesBuilt(buf);
+	});
+	S.method("read_exact", {{"size", "int"}, {"timeout?", "float"}}, "bytes", "Exactly size bytes as bytes, waiting for all of them (IOError when the other side closes first).", [](Args &a) {
+		auto *s = a.handle<Sock>();
+		CallTimeout ct(a, 1, "Socket.Socket.read_exact");
+		size_t want = (size_t)sizeArg(a, 0, "Socket.Socket.read_exact");
+		std::string buf(want, '\0');
+		for (size_t off = 0; off < want;) {
+			size_t n = ioRecv(a, s, &buf[off], want - off, 0, "Socket.Socket.read_exact");
+			if (n == 0)
+				sockFail("Socket.Socket.read_exact: the other side closed the connection after " + std::to_string(off) + " of " + std::to_string(want) + " bytes", 0, a.line, a.col);
+			off += n;
+		}
+		return bytesBuilt(buf);
+	});
 	S.method("read_line", {{"timeout?", "float"}}, "str | None", "One line, without its line end (\\n or \\r\\n); the rest stays for the next read. None at the end of the data (the other side closed). A last line without a line end is returned as it is.", [](Args &a) {
 		auto *s = a.handle<Sock>();
 		CallTimeout ct(a, 0, "Socket.Socket.read_line");
@@ -943,7 +963,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 			s->rbuf.append(tmp, n);
 		}
 	});
-	S.method("write", {{"data", "str | list[int]"}, {"timeout?", "float"}}, "None", "Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.", [](Args &a) {
+	S.method("write", {{"data", "str | bytes | list[int]"}, {"timeout?", "float"}}, "None", "Send all of the data (a str is its bytes). timeout (seconds) limits each wait: TimeoutError. Inside a task the other tasks run while it waits.", [](Args &a) {
 		std::string d = dataOf(a.v(0), "Socket.Socket.write", a.line, a.col);
 		auto *s = a.handle<Sock>();
 		CallTimeout ct(a, 1, "Socket.Socket.write");
@@ -962,7 +982,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		tlsHandshake(a, s, a.s(0), a.has(3) ? a.b(3) : true, a.has(4) ? a.s(4) : "", "Socket.Socket.connect_tls");
 		return v;
 	});
-	S.method("send_to", {{"data", "str | list[int]"}, {"address", "Address"}, {"*flags", "MessageFlag"}}, "int", "Send one UDP datagram to an Address.", [](Args &a) {
+	S.method("send_to", {{"data", "str | bytes | list[int]"}, {"address", "Address"}, {"*flags", "MessageFlag"}}, "int", "Send one UDP datagram to an Address.", [](Args &a) {
 		auto *s = a.handle<Sock>();
 		std::string d = dataOf(a.v(0), "Socket.Socket.send_to", a.line, a.col);
 		sockaddr_storage addr;

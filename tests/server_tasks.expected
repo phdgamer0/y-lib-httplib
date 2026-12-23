@@ -1,0 +1,4 @@
+["slow 1", "slow 2", "slow 3", "slow 4", "slow 5", "slow 6"]
+six handlers that wait 0.3 s took less than 1.2 s together: true
+fast true
+false 0

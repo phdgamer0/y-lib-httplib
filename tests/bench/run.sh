@@ -26,7 +26,8 @@ start() { # <lib> <mode> <workers> -> sets PID, PORT
 }
 for lib in new old; do
   d=$W/$lib; FIXED=$(port); echo "$FIXED" > "$d/fixed.port"
-  sed "s/PORT/$FIXED/" "$HERE/srv.ymm" > "$d/srv.ymm"
+  src=srv.ymm; [ "$lib" = old ] && src=srv_old.ymm
+  sed "s/PORT/$FIXED/" "$HERE/$src" > "$d/srv.ymm"
   (cd "$d" && TMPDIR=/tmp "$YMM" -t -o srv_native srv.ymm > build.log 2>&1) || { echo "native build failed ($lib)" >&2; tail -5 "$d/build.log" >&2; }
 done
 run_cfg() { # lib mode workers
@@ -37,7 +38,7 @@ run_cfg() { # lib mode workers
   for route in plain json big; do
     for r in $(seq 1 "$REP"); do
       o=$("$LG" "$P" "/$route" "$SECS" 64 2 2>&1)
-      echo -e "$lib\t$mode\t$wk\t$route\t$r\t$(echo "$o" | awk '{print $2"\t"$4"\t"$7"\t"$11}')"
+      echo -e "$lib\t$mode\t$wk\t$route\t$r\t$(echo "$o" | awk '{print $2"\t"$4"\t"$7"\t"$12}')"
     done
   done
   kill $PID 2>/dev/null; wait $PID 2>/dev/null
@@ -51,7 +52,7 @@ if [ -n "$BEAST" ]; then
   for wk in 1 2 4 $NCPU; do
     "$BEAST" $wk "$W/beast.port" & BP=$!; sleep 0.5; P=$(cat "$W/beast.port")
     for route in plain json big; do for r in $(seq 1 "$REP"); do
-      o=$("$LG" "$P" "/$route" "$SECS" 64 2 2>&1); echo -e "beast\tnative\t$wk\t$route\t$r\t$(echo "$o" | awk '{print $2"\t"$4"\t"$7"\t"$11}')"; done; done
+      o=$("$LG" "$P" "/$route" "$SECS" 64 2 2>&1); echo -e "beast\tnative\t$wk\t$route\t$r\t$(echo "$o" | awk '{print $2"\t"$4"\t"$7"\t"$12}')"; done; done
     kill $BP; wait $BP 2>/dev/null
   done
 fi

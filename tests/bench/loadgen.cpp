@@ -99,7 +99,15 @@ int main(int argc, char **argv) {
 					errors++;
 					epoll_ctl(ep, EPOLL_CTL_DEL, c.fd, nullptr);
 					close(c.fd);
-					c.fd = -1;
+					c.fd = dial(port); // the server closed it (a request limit, a stop): connect again
+					c.buf.clear();
+					c.need = -1;
+					if (c.fd >= 0) {
+						epoll_event nev{EPOLLIN, {.ptr = &c}};
+						epoll_ctl(ep, EPOLL_CTL_ADD, c.fd, &nev);
+						c.sent = clk::now();
+						(void)!write(c.fd, req.data(), req.size());
+					}
 					continue;
 				}
 				c.buf.append(tmp, (size_t)r);
