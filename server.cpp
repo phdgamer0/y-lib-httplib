@@ -48,7 +48,7 @@ Value formItemValue(const FormPart &p) {
 	f["content_type"] = Value::String(p.type);
 	return v;
 }
-static Value requestValue(const ReqData &r) {
+Value requestValue(const ReqData &r) {
 	Value v = requestClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
 	ValueMap files;
@@ -670,6 +670,8 @@ static void serveConn(ServerP sp, std::shared_ptr<net::Conn> cp) {
 					answerAndClose(s, c, 408, "");
 				else if (ec == http::error::header_limit)
 					answerAndClose(s, c, 431, "");
+				else if (ec == http::error::body_limit)
+					answerAndClose(s, c, 413, "");
 				else
 					answerAndClose(s, c, 400, "");
 				break;
@@ -900,6 +902,13 @@ static const std::string TEXT = "text/plain; charset=utf-8";
 void registerServer(Module &m) {
 	Class &Q = m.cls("Request", "What a server handler receives. Fields: method (an Http.Method, or the str of an unknown verb), path (decoded), target (path with query), version, matched_route, body (str), headers and trailers (dicts, lower-case names), query (dict of the ?a=b part), params (dict of the :name parts of the route; \"*\" for the rest of a /dir/* route), cookies (dict), matches (list of the groups of a regular-expression route), form (dict of the text fields of a urlencoded or multipart form), files (dict from field name to FormItem), is_multipart, ranges, remote_addr, remote_port, local_addr, local_port, sni (the host name a TLS client asked for), client_cert (None, or the PeerCertificate of the client).");
 	requestClass = &Q;
+	for (const char *n : {"path", "target", "version", "matched_route", "body", "remote_addr", "local_addr", "sni"})
+		Q.property(n, "str", std::string("Request field ") + n + ".", true);
+	for (const char *n : {"remote_port", "local_port"})
+		Q.property(n, "int", std::string("Request field ") + n + ".", true);
+	Q.property("is_multipart", "bool", "True for a multipart/form-data body.", true);
+	for (const char *n : {"method", "headers", "trailers", "query", "params", "cookies", "matches", "form", "files", "ranges", "client_cert"})
+		Q.property(n, "any", std::string("Request field ") + n + " (see the class text).", true);
 	Q.method("header", {{"name", "str"}, {"fallback?", "str"}}, "str", "One request header, by name in any case; fallback (default \"\") when it is absent.", [](Args &a) {
 		auto &items = static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items;
 		auto it = items.find(Value::String(lowerStr(a.s(0))));
@@ -913,6 +922,10 @@ void registerServer(Module &m) {
 
 	Class &P = m.cls("ServerResponse", "The answer a server handler fills in. Fields you may change: status (int, default 200), body (str, bytes or list[int]), content_type (str), headers (dict from str to str). Methods do the rest: set_content, set_json, set_header, set_cookie, set_redirect, set_file, set_stream, set_events.");
 	serverResponseClass = &P;
+	P.property("status", "int", "The status code (default 200).", false);
+	P.property("body", "any", "The body: str, bytes or list[int].", false);
+	P.property("content_type", "str", "The Content-Type header value.", false);
+	P.property("headers", "any", "The extra headers: a dict from str to str.", false);
 	auto clearBody = [](InstanceObject *o) {
 		o->fields.erase(H_FILE);
 		o->fields.erase(H_STREAM);

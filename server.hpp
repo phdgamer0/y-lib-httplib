@@ -49,5 +49,6 @@ void addRoute(ServerState &s, const std::string &method, const std::string &patt
 void stopServer(const ServerP &s, double grace);
 ServerP startServer(const ServerP &s, const std::string &host, int port, std::string &error);
 // the HTTP Upgrade of a WebSocket route (ws.cpp): takes the connection over until it closes. true: the connection was used
+Value requestValue(const ReqData &r); // call under a ConcBridgeGuard
 bool wsUpgrade(const ServerP &s, net::Conn &c, ReqData &rq, const Route &r, std::string &leftover);
 void wsCloseAll(ServerState &s);

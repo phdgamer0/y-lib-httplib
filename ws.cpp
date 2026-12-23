@@ -291,6 +291,7 @@ bool wsUpgrade(const ServerP &sp, net::Conn &c, ReqData &rq, const Route &r, std
 	GVal fn, ev;
 	{
 		ConcBridgeGuard g;
+		w->request = keep(requestValue(rq));
 		w->self = keep(wsConnValue(w));
 		fn.v = r.fn->v;
 	}
@@ -357,6 +358,7 @@ bool wsUpgrade(const ServerP &sp, net::Conn &c, ReqData &rq, const Route &r, std
 // ---- the y-- classes
 static Value wsConnValue(const WsP &w) {
 	Value v = wsConnClass->make(new WsP(w));
+	static_cast<InstanceObject *>(v.ref.get())->fields["request"] = w->request ? w->request->v : Value::None();
 	return v;
 }
 struct ClientWs {
@@ -374,6 +376,7 @@ struct ClientWs {
 void registerWebSocket(Module &m, Class &serverClass) {
 	Class &C = m.cls("WebSocketConnection", "One WebSocket connection of a server (the first argument of a websocket handler). send and disconnect may be called from any task; messages are sent in order. Field request: the Request of the upgrade.");
 	wsConnClass = &C;
+	C.property("request", "any", "The Request of the upgrade.", true);
 	C.resource([](void *p) { delete static_cast<WsP *>(p); });
 	auto ws = [](Args &a) { return *a.handle<WsP>(); };
 	C.method("send", {{"text", "str"}}, "bool", "Send a text message. False when the connection is closed.", [ws](Args &a) {

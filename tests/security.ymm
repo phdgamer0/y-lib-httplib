@@ -1,0 +1,101 @@
+import Http
+import Socket
+
+~ Raw requests against a server: request smuggling, header injection, path traversal, oversized heads and bodies, slow clients.
+let ran = 0
+
+define function pong(req, res): {
+    ran = ran + 1
+    res.body = "ok " + Http.Method.name(req.method) + " " + string(length(req.body))
+}
+define function evil_header(_req, res): {
+    res.set_header("X-Evil", "a\r\nSet-Cookie: pwned=1")
+}
+define function evil_redirect(_req, res): {
+    res.set_redirect("/x\r\nSet-Cookie: pwned=1")
+}
+define function evil_cookie(_req, res): {
+    res.set_cookie("a b", "v")
+}
+define function evil_dict(_req, res): {
+    res.headers["X-Dict"] = "v\nInjected: 1"
+}
+
+define function raw(port, text, wait = 1.0): {
+    let sock = Socket.Socket.connect_tcp("127.0.0.1", port, 2.0)
+    sock.set_timeout(wait)
+    sock.send_all(text)
+    let out = ""
+    try: {
+        while true do: {
+            let part = sock.recv(65536)
+            if part === "": { break }
+            out = out + part
+        }
+    } catch TimeoutError as _e then do: { out = out + "<timeout>" } catch IOError as _e do: { out = out + "<reset>" }
+    sock.close()
+    return out
+}
+define function status(reply): {
+    return reply.split("\r\n")[0]
+}
+
+define function main(): {
+    let s = Http.Server()
+    s.get("/pong", pong)
+    s.post("/pong", pong)
+    s.get("/evil_header", evil_header)
+    s.get("/evil_redirect", evil_redirect)
+    s.get("/evil_cookie", evil_cookie)
+    s.get("/evil_dict", evil_dict)
+    s.mount("/files", "site")
+    s.set_max_body(100)
+    s.set_max_header(2000)
+    s.set_header_timeout(0.4)
+    let port = s.start("127.0.0.1", 0)
+
+    println("-- sanity")
+    println(status(raw(port, "GET /pong HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")))
+
+    println("-- request smuggling")
+    let smug = "POST /pong HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n0\r\n\r\nGET /pong HTTP/1.1\r\n\r\n"
+    println(status(raw(port, smug)))
+    let smug2 = "POST /pong HTTP/1.1\r\nHost: x\r\nContent-Length: 4\r\nContent-Length: 5\r\nConnection: close\r\n\r\nabcde"
+    println(status(raw(port, smug2)))
+    let smug3 = "POST /pong HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked, identity\r\nConnection: close\r\n\r\n0\r\n\r\n"
+    println(status(raw(port, smug3)))
+    let smug4 = "GET /pong HTTP/1.1\r\nHost: x\r\nX-Bad : y\r\nConnection: close\r\n\r\n"
+    println(status(raw(port, smug4)))
+    println("handlers run:", ran)
+
+    println("-- header injection")
+    for path in ["/evil_header", "/evil_redirect", "/evil_cookie", "/evil_dict"] do: {
+        let reply = raw(port, f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        println(path, status(reply), reply.contains("pwned"), reply.contains("Injected"))
+    }
+    let c = Http.Client(f"http://127.0.0.1:{port}")
+    try: { c.get("/pong", None, {"X-A": "b\r\nX-C: d"}) } catch Error as err do: { println(err.message) }
+    try: { c.get("/pong", None, {"X A": "b"}) } catch Error as err do: { println(err.message) }
+    try: { Http.get(f"http://127.0.0.1:{port}/pong\r\nX: y") } catch Error as err do: { println("refused") }
+
+    println("-- path traversal")
+    for path in ["/files/hello.txt", "/files/../secret.txt", "/files/%2e%2e/secret.txt", "/files/..%2fsecret.txt", "/files/%2e%2e%2fsecret.txt", "/files/..\\secret.txt", "/files//etc/passwd", "/files/hello.txt%00.png", "/files/./hello.txt", "/files/a/../hello.txt"] do: {
+        let reply = raw(port, f"GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+        println(path, status(reply), reply.contains("top secret"))
+    }
+
+    println("-- limits")
+    println(status(raw(port, "GET /pong HTTP/1.1\r\nHost: x\r\nX-Big: " + "a" * 5000 + "\r\nConnection: close\r\n\r\n")))
+    println(status(raw(port, "POST /pong HTTP/1.1\r\nHost: x\r\nContent-Length: 200\r\nConnection: close\r\n\r\n" + "b" * 200)))
+    println(status(raw(port, "POST /pong HTTP/1.1\r\nHost: x\r\nContent-Length: 50\r\nConnection: close\r\n\r\n" + "b" * 50)))
+    println(status(raw(port, "POST /pong HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n" + "c8\r\n" + "d" * 200 + "\r\n0\r\n\r\n")))
+    println(status(raw(port, "GET /pong HTTP/1.1\r\nHost: x\r\n" + "X-H: v\r\n" * 400 + "\r\n")))
+
+    println("-- slow client")
+    println(status(raw(port, "GET /pong HTTP/1.1\r\nHost: x\r\n", 2.0)))
+    println(status(raw(port, "GAR BAGE\r\n\r\n")))
+    println(status(raw(port, "GET /pong HTTP/9.9\r\nHost: x\r\n\r\n")))
+    println(s.connection_count())
+    s.stop()
+    println(s.is_running())
+}

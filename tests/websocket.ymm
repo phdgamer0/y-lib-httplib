@@ -1,0 +1,60 @@
+import Http
+
+let chat = []
+let E = Http.WebSocketEvent
+
+define function socket(conn, event, data): {
+    if event === E.OPEN: {
+        chat.append("open " + conn.request.path)
+        conn.send("welcome")
+    }
+    elif event === E.TEXT: {
+        chat.append("text " + data)
+        if data === "bye": { conn.disconnect(Http.CloseCode.NORMAL, "done") }
+        else: { conn.send(data.upper()) }
+    }
+    elif event === E.BINARY: {
+        chat.append("binary")
+        conn.send_bytes(data)
+    }
+    else: {
+        chat.append("close " + string(data))
+    }
+}
+
+define function main(): {
+    let s = Http.Server()
+    s.websocket("/chat", socket)
+    let port = s.start("127.0.0.1", 0)
+    let w = Http.WebSocketClient(f"ws://127.0.0.1:{port}/chat")
+    println(w.is_open())
+    try: { w.read(1) } catch IOError as err do: { println(err.message) }
+    w.set_timeout(5)
+    w.connect()
+    let first = w.read()
+    println(w.is_open(), first.type === E.TEXT, first.data)
+    println(length(s.connections()), s.connections()[0].is_open(), s.connections()[0].request.path)
+    w.send("hi")
+    println(w.read().data)
+    w.send_bytes([1, 2, 3])
+    let bin = w.read()
+    println(bin.type === E.BINARY, bin.data)
+    w.send("x" * 70000)
+    println(length(w.read().data))
+    for conn in s.connections() do: { conn.send("to everyone") }
+    println(w.read().data)
+    w.send("bye")
+    let last = w.read()
+    println(w.is_open())
+    let waited = 0
+    while length(chat) < 7 and waited < 100 do: {
+        sleep(0.05)
+        waited = waited + 1
+    }
+    println(chat[0], chat[1], chat[2], length(chat[3]), chat[4], chat[5], length(s.connections()))
+    let nochat = Http.WebSocketClient(f"ws://127.0.0.1:{port}/nochat")
+    nochat.set_timeout(2)
+    try: { nochat.connect() } catch IOError as err do: { println(err.message.startswith("Http.WebSocketClient.connect")) }
+    try: { Http.WebSocketClient("http://x") } catch Error as err do: { println(err.message) }
+    s.stop()
+}

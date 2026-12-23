@@ -1,0 +1,43 @@
+[Http] the handler of GET /evil_header failed: ValueError: Http.ServerResponse.set_header: a header name has letters, digits and -_.~!#$%&'*+^`| only, and a value has no line break
+[Http] the handler of GET /evil_redirect failed: ValueError: Http.ServerResponse.set_redirect: the url has a line break
+[Http] the handler of GET /evil_cookie failed: ValueError: Http.ServerResponse.set_cookie: the name must be a token and the value must not hold ; , space, a quote or a line break (use Http.url_encode)
+[Http] the handler of GET /evil_dict failed: ValueError: the handler of GET /evil_dict: the header 'X-Dict' has a bad name or a value with a line break
+-- sanity
+HTTP/1.1 200 OK
+-- request smuggling
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+handlers run: 1
+-- header injection
+/evil_header HTTP/1.1 500 Internal Server Error false false
+/evil_redirect HTTP/1.1 500 Internal Server Error false false
+/evil_cookie HTTP/1.1 500 Internal Server Error false false
+/evil_dict HTTP/1.1 500 Internal Server Error false false
+Http.Client.get: the header 'X-A' has a bad name or a value with a line break
+Http.Client.get: the header 'X A' has a bad name or a value with a line break
+refused
+-- path traversal
+/files/hello.txt HTTP/1.1 200 OK false
+/files/../secret.txt HTTP/1.1 404 Not Found false
+/files/%2e%2e/secret.txt HTTP/1.1 404 Not Found false
+/files/..%2fsecret.txt HTTP/1.1 404 Not Found false
+/files/%2e%2e%2fsecret.txt HTTP/1.1 404 Not Found false
+/files/..\secret.txt HTTP/1.1 404 Not Found false
+/files//etc/passwd HTTP/1.1 404 Not Found false
+/files/hello.txt%00.png HTTP/1.1 400 Bad Request false
+/files/./hello.txt HTTP/1.1 404 Not Found false
+/files/a/../hello.txt HTTP/1.1 404 Not Found false
+-- limits
+HTTP/1.1 431 Request Header Fields Too Large
+HTTP/1.1 413 Content Too Large
+HTTP/1.1 200 OK
+HTTP/1.1 413 Content Too Large
+HTTP/1.1 431 Request Header Fields Too Large
+-- slow client
+HTTP/1.1 408 Request Timeout
+HTTP/1.1 400 Bad Request
+HTTP/1.1 400 Bad Request
+0
+false

@@ -1,0 +1,220 @@
+import Http
+import Crypto
+
+let chat = []
+let T = Crypto.KeyType
+let K = Crypto.Key
+let Cert = Crypto.Certificate
+let E = Http.WebSocketEvent
+
+define function hello(req, res): {
+    res.body = "hello " + req.query["name"]
+}
+define function who(req, res): {
+    if req.client_cert === None: { res.body = "no certificate" }
+    else: { res.body = req.client_cert.name + " via " + req.sni + " " + string(length(req.client_cert.serial) > 0) + " " + string(req.client_cert.issuer.contains("Root")) }
+}
+define function socket(conn, event, data): {
+    if event === E.OPEN: {
+        chat.append("open " + conn.request.path)
+        conn.send("welcome")
+    }
+    elif event === E.TEXT: {
+        chat.append("text " + data)
+        if data === "bye": {
+            conn.disconnect(Http.CloseCode.NORMAL, "done")
+        }
+        else: {
+            conn.send(data.upper())
+        }
+    }
+    elif event === E.BINARY: {
+        chat.append("binary")
+        conn.send_bytes(data + [255])
+    }
+    else: {
+        chat.append("close " + string(data))
+    }
+}
+
+define function tls(): {
+    let caKey = K.generate(T.EC)
+    let ca = Cert.create({"CN": "Test Root"}, caKey, caKey, 30, None, None, true)
+    let key = K.generate(T.EC)
+    let cert = Cert.create({"CN": "localhost"}, key, caKey, 30, ca, ["localhost", "127.0.0.1"])
+    let s = Http.Server(cert.pem(), key.private_pem())
+    s.set_keep_alive(50, 1)
+    s.get("/hello", hello)
+    let base = "https://127.0.0.1:" + string(s.start("127.0.0.1", 0))
+    println(s.is_tls())
+    let trusting = Http.Client(base)
+    trusting.set_ca_pem(ca.pem())
+    println(trusting.get("/hello", {"name": "tls"}).body)
+    let plain = Http.Client(base)
+    try: { plain.get("/hello", {"name": "x"}) } catch IOError as err do: { println("refused without the authority:", err.message.contains("certificate was not accepted")) }
+    plain.set_verify(false)
+    println(plain.get("/hello", {"name": "unchecked"}).body)
+    let named = Http.Client(base)
+    named.set_ca_pem(ca.pem())
+    named.set_tls_versions(Http.TlsVersion.TLS1_2, Http.TlsVersion.TLS1_3)
+    println(named.get("/hello", {"name": "v12-13"}).body)
+    named.set_tls_versions(Http.TlsVersion.TLS1_3)
+    println(named.get("/hello", {"name": "v13"}).body)
+    s.set_tls_versions(Http.TlsVersion.TLS1_2, Http.TlsVersion.TLS1_2)
+    let only13 = Http.Client(base)
+    only13.set_ca_pem(ca.pem())
+    only13.set_tls_versions(Http.TlsVersion.TLS1_3)
+    try: { only13.get("/hello", {"name": "x"}) } catch IOError as _e do: { println("no common TLS version") }
+    let only12 = Http.Client(base)
+    only12.set_ca_pem(ca.pem())
+    only12.set_tls_versions(Http.TlsVersion.TLS1_2)
+    println(only12.get("/hello", {"name": "v12"}).body)
+    ~ a new certificate for the running server
+    let key2 = K.generate(T.EC)
+    let cert2 = Cert.create({"CN": "localhost"}, key2, caKey, 30, ca, ["localhost", "127.0.0.1"])
+    s.update_certificates(cert2.pem(), key2.private_pem())
+    let fresh = Http.Client(base)
+    fresh.set_ca_pem(ca.pem())
+    println(fresh.get("/hello", {"name": "renewed"}).body)
+    try: { s.update_certificates(cert.pem(), key2.private_pem()) } catch Error as err do: { println(err.message) }
+    s.close()
+    ~ errors
+    try: { Http.Server(cert.pem(), caKey.private_pem()) } catch Error as err do: { println(err.message) }
+    try: { Http.Server("junk", "junk") } catch Error as err do: { println(err.message) }
+    try: { Http.Server(cert.pem(), "junk") } catch Error as err do: { println(err.message) }
+    try: { Http.Server(cert.pem()) } catch Error as err do: { println(err.message) }
+    try: { Http.Server(cert.pem(), key.private_pem(), "junk") } catch Error as err do: { println(err.message) }
+    ~ an encrypted key needs its password
+    let locked = key.private_pem("secret")
+    try: { Http.Server(cert.pem(), locked) } catch Error as err do: { println(err.message) }
+    try: { Http.Server(cert.pem(), locked, None, "wrong") } catch Error as err do: { println(err.message) }
+    let t = Http.Server(cert.pem(), locked, None, "secret")
+    t.set_keep_alive(50, 1)
+    t.get("/hello", hello)
+    let tb = "https://127.0.0.1:" + string(t.start("127.0.0.1", 0))
+    let c = Http.Client(tb)
+    c.set_ca_pem(ca.pem())
+    println(c.get("/hello", {"name": "locked"}).body)
+}
+
+define function mutual(): {
+    let caKey = K.generate(T.EC)
+    let ca = Cert.create({"CN": "Root"}, caKey, caKey, 30, None, None, true)
+    let srvKey = K.generate(T.EC)
+    let srvCert = Cert.create({"CN": "localhost"}, srvKey, caKey, 30, ca, ["localhost", "127.0.0.1"])
+    let s = Http.Server(srvCert.pem(), srvKey.private_pem(), ca.pem())
+    s.set_keep_alive(50, 1)
+    s.get("/who", who)
+    s.websocket("/chat", socket)
+    let port = s.start("127.0.0.1", 0)
+    ~ a client without a certificate is turned away during the handshake
+    let anon = Http.Client(f"https://127.0.0.1:{port}")
+    anon.set_ca_pem(ca.pem())
+    anon.set_timeout(3)
+    try: { anon.get("/who") } catch Error as _e do: { println("refused without a client certificate") }
+    let cliKey = K.generate(T.EC)
+    let cliCert = Cert.create({"CN": "alice"}, cliKey, caKey, 30, ca)
+    let alice = Http.Client(f"https://localhost:{port}")
+    alice.set_ca_pem(ca.pem())
+    alice.set_certificate(cliCert.pem(), cliKey.private_pem())
+    alice.set_host_map({"localhost": "127.0.0.1"})
+    println(alice.get("/who").body)
+    let strangerKey = K.generate(T.EC)
+    let stranger = Cert.create({"CN": "mallory"}, strangerKey, strangerKey, 30)
+    let mallory = Http.Client(f"https://127.0.0.1:{port}")
+    mallory.set_ca_pem(ca.pem())
+    mallory.set_certificate(stranger.pem(), strangerKey.private_pem())
+    mallory.set_timeout(3)
+    try: { mallory.get("/who") } catch Error as _e do: { println("refused with a certificate of another authority") }
+    try: { mallory.set_certificate("a", "b") } catch Error as err do: { println(err.message) }
+    s.close()
+    ~ a secure WebSocket on a server without client certificates
+    let t = Http.Server(srvCert.pem(), srvKey.private_pem())
+    t.set_keep_alive(50, 1)
+    t.websocket("/chat", socket)
+    t.get("/who", who)
+    let tp = t.start("127.0.0.1", 0)
+    let c = Http.Client(f"https://localhost:{tp}")
+    c.set_ca_pem(ca.pem())
+    c.set_host_map({"localhost": "127.0.0.1"})
+    println(c.get("/who").body)
+    let w = Http.WebSocketClient(f"wss://localhost:{tp}/chat")
+    w.set_ca_pem(ca.pem())
+    w.set_read_timeout(5)
+    w.connect()
+    println(w.read().data)
+    w.send("secure")
+    println(w.read().data)
+    w.disconnect()
+    let bad = Http.WebSocketClient(f"wss://localhost:{tp}/chat")
+    bad.set_read_timeout(3)
+    try: { bad.connect() } catch IOError as _e do: { println("wss refused without the authority") }
+    let open = Http.WebSocketClient(f"wss://localhost:{tp}/chat")
+    open.set_verify(false)
+    open.connect()
+    println(open.is_open(), open.read().data)
+}
+
+define function sockets(): {
+    chat = []
+    let s = Http.Server()
+    s.websocket("/chat", socket, ["v2", "v1"])
+    s.set_websocket_ping(30)
+    let port = s.start("127.0.0.1", 0)
+    let w = Http.WebSocketClient(f"ws://127.0.0.1:{port}/chat")
+    println(w.is_open(), w.protocol() === "")
+    try: { w.read() } catch IOError as err do: { println(err.message) }
+    try: { w.send("early") } catch IOError as err do: { println(err.message) }
+    w.set_headers({"Sec-WebSocket-Protocol": "v1, v9"})
+    w.set_read_timeout(5)
+    w.set_write_timeout(5)
+    w.set_ping_interval(30)
+    w.connect()
+    try: { w.connect() } catch Error as err do: { println(err.message) }
+    let first = w.read()
+    println(w.is_open(), w.protocol(), first.type === E.TEXT, first.type)
+    println(length(s.connections()), s.connections()[0].is_open(), s.connections()[0].request.path)
+    w.send("hi")
+    println(w.read().data)
+    w.send_bytes([1, 2, 3])
+    let bin = w.read()
+    println(bin.type === E.BINARY, bin.data)
+    for conn in s.connections() do: {
+        conn.send("to everyone")
+    }
+    println(w.read().data)
+    w.send("bye")
+    println(w.read(), w.is_open())
+    let waited = 0
+    while length(chat) < 5 and waited < 100 do: {
+        s.handle(0.1)
+        waited = waited + 1
+    }
+    println(chat, length(s.connections()))
+    try: { w.send("late") } catch IOError as err do: { println(err.message) }
+    try: { Http.WebSocketClient("http://x") } catch Error as err do: { println(err.message) }
+    let nochat = Http.WebSocketClient(f"ws://127.0.0.1:{port}/nochat")
+    nochat.set_read_timeout(2)
+    try: { nochat.connect() } catch IOError as err do: { println(err.message.startswith("Http.WebSocketClient.connect: cannot connect to ws://127.0.0.1:")) }
+    try: { nochat.set_read_timeout(0) } catch Error as err do: { println(err.message) }
+    try: { nochat.set_ping_interval(-1) } catch Error as err do: { println(err.message) }
+    try: { nochat.set_ca_pem("junk") } catch Error as err do: { println(err.message) }
+    nochat.set_ca_file("none.pem")
+    nochat.set_verify(true)
+    ~ a connection closed from the server's side, with a code
+    let v = Http.WebSocketClient(f"ws://127.0.0.1:{port}/chat")
+    v.set_read_timeout(5)
+    v.connect()
+    v.read()
+    try: { s.connections()[0].disconnect(77) } catch Error as err do: { println(err.message) }
+    s.connections()[0].disconnect(Http.CloseCode.GOING_AWAY, "bye")
+    println(v.read())
+    s.handle(0.2)
+    s.close()
+}
+
+define function main(): {
+    tls()
+    mutual()
+    sockets()
+}

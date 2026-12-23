@@ -1,0 +1,12 @@
+false
+Http.WebSocketClient: not connected
+true true welcome
+1 true /chat
+HI
+true bytes([1, 2, 3])
+70000
+to everyone
+false
+open /chat text hi binary 70005 text bye close 1000 0
+true
+Http.WebSocketClient: 'http://x' is not a ws or wss url

@@ -366,6 +366,8 @@ void registerClient(Module &m) {
 	R.property("text", "str", "The body as text (same as body).", true);
 	R.property("location", "str", "The Location header (\"\" when there is none).", true);
 	R.property("version", "str", "HTTP/1.1 or HTTP/1.0.", true);
+	R.property("headers", "any", "The headers: a dict from lower-case name to value (a repeated header is joined with \", \").", true);
+	R.property("trailers", "any", "The trailers of a chunked answer (same form as headers).", true);
 	R.method("header", {{"name", "str"}, {"fallback?", "str"}}, "str", "One header, by name in any case; fallback (default \"\") when it is absent.", [](Args &a) {
 		auto &items = static_cast<DictObject *>(a.self()->fields["headers"].ref.get())->items;
 		auto it = items.find(Value::String(lowerStr(a.s(0))));
@@ -396,14 +398,14 @@ void registerClient(Module &m) {
 			ClientState cs;
 			cs.cfg.timeout = 30;
 			size_t hi = body ? 3 : 1;
-			Hdrs h = headersOf(a.has(hi) ? &a.v(hi) : nullptr, "Http." + V, a.line, a.col);
+			Hdrs h = headersOf(a.has(hi) ? &a.v(hi) : nullptr, "Http." + lowerStr(V), a.line, a.col);
 			std::string payload;
 			if (body) {
-				payload = dataOf(a.v(1), "Http." + V, a.line, a.col);
+				payload = dataOf(a.v(1), "Http." + lowerStr(V), a.line, a.col);
 				if (!h.find("content-type"))
 					h.add("Content-Type", a.has(2) ? a.s(2) : "text/plain; charset=utf-8");
 			}
-			return run(cs, "Http." + V, V, a.s(0), h, payload, a);
+			return run(cs, "Http." + lowerStr(V), V, a.s(0), h, payload, a);
 		});
 	};
 	script("get", "GET", false);
@@ -440,20 +442,20 @@ void registerClient(Module &m) {
 		std::string V = upperStr(verb);
 		C.method(verb, {{"path", "str"}, {"query?", "dict"}, {"headers?", "dict"}}, "Response", V + " request. The query dict becomes ?a=b.", [self, V](Args &a) {
 			ClientP c = self(a);
-			std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client." + V, a.line, a.col), a.has(1) ? &a.v(1) : nullptr, "Http.Client." + V, a.line, a.col);
-			return run(*c, "Http.Client." + V, V, url, headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col), "", a);
+			std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client." + lowerStr(V), a.line, a.col), a.has(1) ? &a.v(1) : nullptr, "Http.Client." + lowerStr(V), a.line, a.col);
+			return run(*c, "Http.Client." + lowerStr(V), V, url, headersOf(a.has(2) ? &a.v(2) : nullptr, "Http.Client", a.line, a.col), "", a);
 		});
 	}
 	auto withBody = [&](const char *name, const char *verb) {
 		std::string V = verb;
 		C.method(name, {{"path", "str"}, {"body?", "str | bytes | list[int]"}, {"content_type?", "str"}, {"headers?", "dict"}, {"query?", "dict"}}, "Response", V + " request with a body (content type default text/plain).", [self, V](Args &a) {
 			ClientP c = self(a);
-			std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client." + V, a.line, a.col), a.has(4) ? &a.v(4) : nullptr, "Http.Client." + V, a.line, a.col);
+			std::string url = withQuery(fullUrl(*c, a.s(0), "Http.Client." + lowerStr(V), a.line, a.col), a.has(4) ? &a.v(4) : nullptr, "Http.Client." + lowerStr(V), a.line, a.col);
 			Hdrs h = headersOf(a.has(3) ? &a.v(3) : nullptr, "Http.Client", a.line, a.col);
-			std::string body = a.has(1) ? dataOf(a.v(1), "Http.Client." + V, a.line, a.col) : "";
+			std::string body = a.has(1) ? dataOf(a.v(1), "Http.Client." + lowerStr(V), a.line, a.col) : "";
 			if (!h.find("content-type") && a.has(1))
 				h.add("Content-Type", a.has(2) ? a.s(2) : "text/plain; charset=utf-8");
-			return run(*c, "Http.Client." + V, V, url, h, body, a);
+			return run(*c, "Http.Client." + lowerStr(V), V, url, h, body, a);
 		});
 	};
 	withBody("post", "POST");

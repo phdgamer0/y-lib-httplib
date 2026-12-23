@@ -16,6 +16,7 @@ define function big(const req: Http.Request, res: Http.ServerResponse) -> None: 
 
 define function main() -> None: {
    let const server := Http.Server()
+   server.set_max_requests(1000000000)
    server.get("/plain", plain)
    server.get("/json", json)
    server.get("/big", big)
