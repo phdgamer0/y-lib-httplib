@@ -3,7 +3,7 @@
  "description": "HTTP and HTTPS client and server, WebSockets, and sockets, on Boost.Beast and y-- tasks.",
  "version": "0.3.0",
  "kind": "cpp",
- "abi": 3,
+ "abi": 4,
  "dependencies": {},
  "header_deps": [
   {
