@@ -51,6 +51,7 @@ Value formItemValue(const FormPart &p) {
 Value requestValue(const ReqData &r) {
 	Value v = requestClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
+	f.reserve(23); // no rehashing while the fields go in
 	ValueMap files;
 	for (const auto &p : r.files)
 		files.emplace(Value::String(p.name), formItemValue(p));
