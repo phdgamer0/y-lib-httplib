@@ -217,6 +217,13 @@ static std::string hostOfAddr(const sockaddr_storage &ss) {
 	int port;
 	return hostOf(ss, port);
 }
+static std::string addrText(const sockaddr_storage &ss) { // for error texts: host:port, or the path of a Unix socket
+	int port = 0;
+	std::string h = hostOf(ss, port);
+	if (ss.ss_family != AF_INET && ss.ss_family != AF_INET6)
+		return h;
+	return h + ":" + std::to_string(port) + (port == 0 ? " (no port given)" : "");
+}
 static Value addressValue(const std::string &host, int port) {
 	Value v = addrClass->make(nullptr);
 	auto &f = static_cast<InstanceObject *>(v.ref.get())->fields;
@@ -831,7 +838,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		socklen_t len = 0;
 		targetOf(a, s, 0, "Socket.Socket.bind", addr, len);
 		if (::bind(s->fd, reinterpret_cast<sockaddr *>(&addr), len) != 0)
-			fail(a, "Socket.Socket.bind", "cannot bind");
+			fail(a, "Socket.Socket.bind", "cannot bind " + addrText(addr));
 		if (s->family != AF_INET && s->family != AF_INET6)
 			s->unixPath = hostOfAddr(addr);
 		return Value::None();
@@ -865,7 +872,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		if (!connectTo(s, reinterpret_cast<sockaddr *>(&addr), len, why, timedOut, code, a.line, a.col)) {
 			if (timedOut)
 				throw TimeoutError("Socket.Socket.connect: no answer within " + secondsText(effTimeout(s)) + " s", a.line, a.col);
-			sockFail("Socket.Socket.connect: cannot connect: " + why, code, a.line, a.col);
+			sockFail("Socket.Socket.connect: cannot connect to " + addrText(addr) + ": " + why, code, a.line, a.col);
 		}
 		return Value::None();
 	});
