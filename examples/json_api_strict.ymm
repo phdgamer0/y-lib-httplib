@@ -1,0 +1,31 @@
+#mode=strict
+import Http
+import Json
+
+~ A JSON API like json_api.ymm in strict mode. VM: `ymm json_api_strict.ymm`, native program: `ymm -t json_api_strict.ymm`.
+~ Every request runs in its own task, so the list lives in a Mutex.
+let const items := Mutex[list[str]]([])
+
+define function list_items(const _req: Http.Request, res: Http.ServerResponse) -> None: {
+    let l := items.lock()
+    res.set_content(Json.stringify(l), "application/json")
+}
+define function add_item(const req: Http.Request, res: Http.ServerResponse) -> None: {
+    let const name: str = req.body
+    let l := items.lock()
+    l.append(name)
+    let const answer: dict[str, int] = {"id": length(l)}
+    res.set_json(answer, 201)
+}
+
+define function main() -> None: {
+    let const server := Http.Server()
+    server.get("/items", list_items)
+    server.post("/items", add_item)
+    let const port: int = server.start("127.0.0.1", 0)
+    let const base: str = f"http://127.0.0.1:{port}"
+    println(Http.post(base + "/items", "tea").text)
+    println(Http.post(base + "/items", "cake").status)
+    println(Http.get(base + "/items").text)
+    server.stop()
+}
