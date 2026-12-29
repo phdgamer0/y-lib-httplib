@@ -1,9 +1,9 @@
 {
  "name": "httplib",
  "description": "HTTP and HTTPS client and server, WebSockets, and sockets, on Boost.Beast and y-- tasks.",
- "version": "0.3.0",
+ "version": "0.3.1",
  "kind": "cpp",
- "abi": 4,
+ "abi": 5,
  "dependencies": {},
  "header_deps": [
   {

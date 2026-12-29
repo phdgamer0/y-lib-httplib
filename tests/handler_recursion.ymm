@@ -1,0 +1,17 @@
+import Http
+
+~ a handler that recurses without end gets a RecursionError and the server goes on (a native build once crashed here)
+define function down(const n): {
+    if n === 0: { return 0 }
+    return down(n - 1) + 1
+}
+define function deep(const req, res): {
+    try: { res.body = string(down(int(req.query["n"]))) } catch RecursionError as _e do: { res.body = "too deep" }
+}
+define function main(): {
+    let const s = Http.Server()
+    s.get("/deep", deep)
+    let const c = Http.Client("http://127.0.0.1:" + string(s.start("127.0.0.1", 0)))
+    for const n in [10, 1000, 30000, 10] do: { println(n, c.get("/deep", {"n": string(n)}).body) }
+    s.stop()
+}
