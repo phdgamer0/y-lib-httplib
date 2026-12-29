@@ -281,7 +281,7 @@ static bool loadChain(SSL_CTX *ctx, const std::string &certPem, const std::strin
 	ERR_clear_error();
 	BIO_free(cb);
 	BIO *kb = BIO_new_mem_buf(keyPem.data(), (int)keyPem.size());
-	EVP_PKEY *key = PEM_read_bio_PrivateKey(kb, nullptr, pw.empty() ? static_cast<pem_password_cb *>([](char *, int, int, void *) { return 0; }) : nullptr, pw.empty() ? nullptr : (void *)pw.c_str());
+	EVP_PKEY *key = PEM_read_bio_PrivateKey(kb, nullptr, pw.empty() ? static_cast<pem_password_cb *>([](char *, int, int, void *) { return 0; }) : nullptr, pw.empty() ? nullptr : const_cast<char *>(pw.c_str()));
 	BIO_free(kb);
 	ERR_clear_error();
 	bool ok = false;
@@ -369,7 +369,7 @@ bool update_server_cert(TlsContext &c, const std::string &certPem, const std::st
 static std::string nameOf(const X509_NAME *n, int nid) {
 	char b[256] = "";
 	if (n)
-		X509_NAME_get_text_by_NID((X509_NAME *)n, nid, b, sizeof b);
+		X509_NAME_get_text_by_NID(const_cast<X509_NAME *>(n), nid, b, sizeof b);
 	return b;
 }
 bool Conn::handshake(bool server, const std::string &host, bool verifyHost) {

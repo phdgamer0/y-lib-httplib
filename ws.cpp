@@ -288,7 +288,7 @@ bool wsUpgrade(const ServerP &sp, net::Conn &c, ReqData &rq, const Route &r, std
 	auto w = std::make_shared<WsSession>();
 	w->conn = &c;
 	WsReader rd{c, leftover, 0};
-	GVal fn, ev;
+	GVal fn;
 	{
 		ConcBridgeGuard g;
 		w->request = keep(requestValue(rq));
@@ -307,10 +307,8 @@ bool wsUpgrade(const ServerP &sp, net::Conn &c, ReqData &rq, const Route &r, std
 				conn.v = w->self->v;
 				d.v = data ? (op == BIN ? bytesOrStr(*data) : Value::String(*data)) : Value::None();
 			}
-			static const int map[] = {0, 1, 2};
-			(void)map;
-			int ev = op == -1 ? 0 : op == TEXT ? 1 : op == BIN ? 2 : 3;
-			ret.v = callY(fn.v, {conn.v, Value::Int(ev), d.v});
+			int event = op == -1 ? 0 : op == TEXT ? 1 : op == BIN ? 2 : 3;
+			ret.v = callY(fn.v, {conn.v, Value::Int(event), d.v});
 			return true;
 		} catch (const LangError &e) {
 			if (e.type == "CancelledError")

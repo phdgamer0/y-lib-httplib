@@ -193,10 +193,10 @@ static Result perform(ClientState &c, std::string method, const std::string &url
 			if (r.status == 303 || ((r.status == 301 || r.status == 302) && method == "POST")) {
 				method = method == "HEAD" ? "HEAD" : "GET";
 				body.clear();
-				extra.v.erase(std::remove_if(extra.v.begin(), extra.v.end(), [](const std::pair<std::string, std::string> &kv) { auto l = lowerStr(kv.first); return l == "content-type" || l == "content-length"; }), extra.v.end());
+				extra.v.erase(std::remove_if(extra.v.begin(), extra.v.end(), [](const std::pair<std::string, std::string> &kv) { auto name = lowerStr(kv.first); return name == "content-type" || name == "content-length"; }), extra.v.end());
 			}
 			if (nu.host != u.host || nu.port != u.port || nu.scheme != u.scheme) { // another place: the credentials stay here
-				extra.v.erase(std::remove_if(extra.v.begin(), extra.v.end(), [](const std::pair<std::string, std::string> &kv) { auto l = lowerStr(kv.first); return l == "authorization" || l == "cookie"; }), extra.v.end());
+				extra.v.erase(std::remove_if(extra.v.begin(), extra.v.end(), [](const std::pair<std::string, std::string> &kv) { auto name = lowerStr(kv.first); return name == "authorization" || name == "cookie"; }), extra.v.end());
 				if (u.scheme == "https" && nu.scheme == "http")
 					return r; // never downgrade to plain text
 			}

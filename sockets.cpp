@@ -50,8 +50,10 @@ static bool invalid(sock_t s) { return s < 0; }
 using namespace ymmlib;
 
 // Windows needs WSAStartup before the first socket and WSACleanup after the last one; elsewhere nothing happens
-static std::atomic<int> liveUsers{0};
 struct Winsock {
+#ifdef _WIN32
+	inline static std::atomic<int> liveUsers{0};
+#endif
 	Winsock() {
 #ifdef _WIN32
 		if (liveUsers++ == 0) {

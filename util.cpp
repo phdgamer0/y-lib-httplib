@@ -227,7 +227,7 @@ std::string gunzip(const std::string &in, bool &ok) {
 		ok = false;
 		return "";
 	}
-	z.next_in = (Bytef *)in.data();
+	z.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(in.data()));
 	z.avail_in = (uInt)in.size();
 	std::string out;
 	char buf[16384];
@@ -262,7 +262,7 @@ std::string gzipText(const std::string &in) {
 	z_stream z{};
 	if (deflateInit2(&z, 6, Z_DEFLATED, 15 + 16, 8, Z_DEFAULT_STRATEGY) != Z_OK)
 		return "";
-	z.next_in = (Bytef *)in.data();
+	z.next_in = const_cast<Bytef *>(reinterpret_cast<const Bytef *>(in.data()));
 	z.avail_in = (uInt)in.size();
 	std::string out;
 	char buf[16384];
