@@ -1,4 +1,5 @@
 #include "net.hpp"
+#include "wake.hpp"
 #include "ylang/conc.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -30,9 +31,18 @@ using clk = std::chrono::steady_clock;
 #ifdef _WIN32
 static int lastErr() { return WSAGetLastError(); }
 static bool wouldBlock(int e) { return e == WSAEWOULDBLOCK; }
+// strerror knows no Winsock codes
+static std::string errText(int e) {
+	char b[256];
+	DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)e, 0, b, sizeof b, nullptr);
+	while (n && (b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == ' '))
+		n--;
+	return n ? std::string(b, n) : "error " + std::to_string(e);
+}
 #else
 static int lastErr() { return errno; }
 static bool wouldBlock(int e) { return e == EAGAIN || e == EWOULDBLOCK; }
+static std::string errText(int e) { return strerror(e); }
 #endif
 
 bool set_nonblocking(int fd) {
@@ -73,11 +83,8 @@ bool Conn::wait(bool forWrite) {
 	int r = concWaitFdFor(fd, forWrite, t, 0, 0);
 	if (r < 0) { // not in a task, or nothing else alive: wait here
 #ifdef _WIN32
-		fd_set s;
-		FD_ZERO(&s);
-		FD_SET((SOCKET)fd, &s);
-		timeval tv{(long)t, (long)((t - (long)t) * 1e6)};
-		r = select(0, forWrite ? nullptr : &s, forWrite ? &s : nullptr, nullptr, t < 0 ? nullptr : &tv) > 0;
+		WSAPOLLFD p{(SOCKET)fd, (short)(forWrite ? POLLOUT : POLLIN), 0};
+		r = WSAPoll(&p, 1, t < 0 ? -1 : (int)(t * 1000 + 0.999)) > 0;
 #else
 		pollfd p{fd, (short)(forWrite ? POLLOUT : POLLIN), 0};
 		for (;;) {
@@ -145,7 +152,7 @@ long Conn::read(void *buf, size_t n) {
 			continue;
 		}
 		err = e;
-		why = strerror(e);
+		why = errText(e);
 		return FAILED;
 	}
 }
@@ -186,7 +193,7 @@ long Conn::write(const void *buf, size_t n) {
 			continue;
 		}
 		err = e;
-		why = strerror(e);
+		why = errText(e);
 		return FAILED;
 	}
 }
@@ -459,6 +466,7 @@ struct Gai {
 };
 std::unique_ptr<Conn> connect_tcp(const std::string &host, int port, double timeout, std::string &error, bool &timedOut, int family) {
 	timedOut = false;
+	wake::startup();
 	auto g = std::make_shared<Gai>();
 	g->host = host;
 	g->serv = std::to_string(port);
@@ -474,7 +482,7 @@ std::unique_ptr<Conn> connect_tcp(const std::string &host, int port, double time
 	for (addrinfo *ai = g->res; ai; ai = ai->ai_next) {
 		int fd = (int)::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
 		if (fd < 0) {
-			last = strerror(lastErr());
+			last = errText(lastErr());
 			continue;
 		}
 		set_nonblocking(fd);
@@ -490,7 +498,7 @@ std::unique_ptr<Conn> connect_tcp(const std::string &host, int port, double time
 		bool pending = r != 0 && e == WSAEWOULDBLOCK;
 #endif
 		if (r != 0 && !pending) {
-			last = strerror(e);
+			last = errText(e);
 			continue;
 		}
 		if (pending) {
@@ -503,7 +511,7 @@ std::unique_ptr<Conn> connect_tcp(const std::string &host, int port, double time
 			socklen_t sl = sizeof soerr;
 			getsockopt(fd, SOL_SOCKET, SO_ERROR, (char *)&soerr, &sl);
 			if (soerr) {
-				last = strerror(soerr);
+				last = errText(soerr);
 				continue;
 			}
 		}
@@ -530,7 +538,7 @@ std::unique_ptr<Conn> connect_unix(const std::string &path, double timeout, std:
 	memcpy(sa.sun_path, path.c_str(), path.size() + 1);
 	int fd = ::socket(AF_UNIX, SOCK_STREAM, 0);
 	if (fd < 0) {
-		error = strerror(errno);
+		error = errText(errno);
 		return nullptr;
 	}
 	set_nonblocking(fd);
@@ -547,7 +555,7 @@ std::unique_ptr<Conn> connect_unix(const std::string &path, double timeout, std:
 		errno = soerr;
 	}
 	if (r != 0) {
-		error = std::string("cannot connect to ") + path + ": " + strerror(errno);
+		error = std::string("cannot connect to ") + path + ": " + errText(errno);
 		return nullptr;
 	}
 	c->deadline = clk::time_point::max();
@@ -555,6 +563,7 @@ std::unique_ptr<Conn> connect_unix(const std::string &path, double timeout, std:
 #endif
 }
 int listen_tcp(const std::string &host, int port, int backlog, bool reuse, std::string &error, int &bound, int family) {
+	wake::startup();
 	addrinfo hints{}, *res = nullptr;
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_flags = AI_PASSIVE;
@@ -568,14 +577,16 @@ int listen_tcp(const std::string &host, int port, int backlog, bool reuse, std::
 	for (addrinfo *ai = res; ai; ai = ai->ai_next) {
 		int fd = (int)::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
 		if (fd < 0) {
-			last = strerror(lastErr());
+			last = errText(lastErr());
 			continue;
 		}
 		int one = 1;
+#ifndef _WIN32 // there SO_REUSEADDR lets another process take the port
 		if (reuse)
 			setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, (const char *)&one, sizeof one);
+#endif
 		if (::bind(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen) != 0 || ::listen(fd, backlog) != 0) {
-			last = strerror(lastErr());
+			last = errText(lastErr());
 			close_fd(fd);
 			continue;
 		}
@@ -609,7 +620,15 @@ std::unique_ptr<Conn> accept_on(int lfd, const std::atomic<bool> &stop, bool &cl
 			return c;
 		}
 		int e = lastErr();
-#ifndef _WIN32
+#ifdef _WIN32
+		if (e == WSAECONNRESET || e == WSAECONNABORTED) // a client that left before the accept
+			continue;
+		if (e == WSAEMFILE || e == WSAENOBUFS) {
+			closed = false;
+			error = "too many open files";
+			return nullptr;
+		}
+#else
 		if (e == EINTR || e == ECONNABORTED)
 			continue;
 		if (e == EMFILE || e == ENFILE) { // out of descriptors: back off, the open connections will close
@@ -631,7 +650,7 @@ std::unique_ptr<Conn> accept_on(int lfd, const std::atomic<bool> &stop, bool &cl
 			continue;
 		}
 		closed = true; // the listener was shut down (stop()) or is broken
-		error = strerror(e);
+		error = errText(e);
 		return nullptr;
 	}
 }

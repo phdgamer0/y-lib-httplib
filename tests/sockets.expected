@@ -33,7 +33,7 @@ Socket.Socket.join_multicast: 'nonsense' is not an IPv4 multicast group address
 ::1 true
 true ::1
 through a pair true
-unix /tmp/ymm-socket-test.sock
+unix ymm-socket-test.sock
 true 80 127.0.0.1:9
 true true false
 true true

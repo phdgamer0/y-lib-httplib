@@ -1,0 +1,75 @@
+// A channel that wakes a wait or never does: a pipe, on Windows two connected loopback sockets (WSAPoll waits on sockets only).
+#pragma once
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <mutex>
+#else
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
+namespace wake {
+// WSAStartup before the first socket; nothing ends it (the process does)
+inline void startup() {
+#ifdef _WIN32
+	static std::once_flag once;
+	std::call_once(once, [] {
+		WSADATA d;
+		WSAStartup(MAKEWORD(2, 2), &d);
+	});
+#endif
+}
+inline void nonblocking(int fd) {
+#ifdef _WIN32
+	u_long one = 1;
+	ioctlsocket((SOCKET)fd, FIONBIO, &one);
+#else
+	fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+#endif
+}
+// fds[0] is read, fds[1] is written by send(); both non-blocking
+inline bool pair(int fds[2]) {
+#ifdef _WIN32
+	startup();
+	SOCKET ls = ::socket(AF_INET, SOCK_STREAM, 0), a = ::socket(AF_INET, SOCK_STREAM, 0), b = INVALID_SOCKET;
+	sockaddr_in sa{};
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	int len = sizeof sa;
+	bool ok = ls != INVALID_SOCKET && a != INVALID_SOCKET && ::bind(ls, (sockaddr *)&sa, sizeof sa) == 0 && ::listen(ls, 1) == 0 && getsockname(ls, (sockaddr *)&sa, &len) == 0 && ::connect(a, (sockaddr *)&sa, sizeof sa) == 0;
+	if (ok)
+		b = ::accept(ls, nullptr, nullptr);
+	if (ls != INVALID_SOCKET)
+		closesocket(ls);
+	if (!ok || b == INVALID_SOCKET) {
+		if (a != INVALID_SOCKET)
+			closesocket(a);
+		return false;
+	}
+	fds[0] = (int)b;
+	fds[1] = (int)a;
+#else
+	if (::pipe(fds) != 0)
+		return false;
+#endif
+	nonblocking(fds[0]);
+	nonblocking(fds[1]);
+	return true;
+}
+inline void send(int fd) {
+	char b = 1;
+#ifdef _WIN32
+	(void)!::send((SOCKET)fd, &b, 1, 0);
+#else
+	(void)!::write(fd, &b, 1);
+#endif
+}
+inline void close(int fd) {
+#ifdef _WIN32
+	closesocket((SOCKET)fd);
+#else
+	::close(fd);
+#endif
+}
+} // namespace wake

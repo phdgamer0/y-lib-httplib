@@ -1,5 +1,6 @@
 // HTTP server: one y-- task per connection (keep-alive loop inside), Beast's parser, our own response writer.
 #include "server.hpp"
+#include "wake.hpp"
 #include "wire.hpp"
 #include <algorithm>
 #include <cstring>
@@ -800,12 +801,8 @@ ServerP startServer(const ServerP &s, const std::string &host, int port, std::st
 	s->port = bound;
 	s->stopping = false;
 	s->running = true;
-#ifndef _WIN32
-	if (s->wake[0] < 0 && ::pipe(s->wake) == 0) {
-		net::set_nonblocking(s->wake[0]);
-		net::set_nonblocking(s->wake[1]);
-	}
-#endif
+	if (s->wake[0] < 0)
+		wake::pair(s->wake);
 	concSpawn([s] {
 		try {
 			for (;;) {
@@ -832,12 +829,8 @@ ServerP startServer(const ServerP &s, const std::string &host, int port, std::st
 			if (getenv("YHTTP_DEBUG")) fprintf(stderr, "[Http] accept loop: exception\n");
 		}
 		s->running = false;
-#ifndef _WIN32
-		if (s->wake[1] >= 0) {
-			char b = 1;
-			(void)!::write(s->wake[1], &b, 1); // wakes a listen() that waits
-		}
-#endif
+		if (s->wake[1] >= 0)
+			wake::send(s->wake[1]); // wakes a listen() that waits
 	});
 	return s;
 }
@@ -876,12 +869,8 @@ void stopServer(const ServerP &s, double grace) {
 		net::close_fd(s->lfd);
 		s->lfd = -1;
 	}
-	if (s->wake[1] >= 0) {
-		char b = 1;
-#ifndef _WIN32
-		(void)!::write(s->wake[1], &b, 1);
-#endif
-	}
+	if (s->wake[1] >= 0)
+		wake::send(s->wake[1]);
 }
 
 // ---- the classes

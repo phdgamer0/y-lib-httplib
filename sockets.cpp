@@ -3,21 +3,31 @@
 // or non-blocking mode is set. Failures are SocketError (an IOError whose `code` is the errno); a call that runs out of time is TimeoutError.
 #include "util.hpp"
 #include "conc.hpp"
+#include "wake.hpp"
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <thread>
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <afunix.h>
 using sock_t = SOCKET;
 #define CLOSESOCK closesocket
 #define POLLFN WSAPoll
 using pollfd_t = WSAPOLLFD;
-static std::string lastError() { return "error " + std::to_string(WSAGetLastError()); }
+static std::string errText(int e) {
+	char b[256];
+	DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)e, 0, b, sizeof b, nullptr);
+	while (n && (b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == ' '))
+		n--;
+	return n ? std::string(b, n) : "error " + std::to_string(e);
+}
+static std::string lastError() { return errText(WSAGetLastError()); }
 static bool wouldBlock() { return WSAGetLastError() == WSAEWOULDBLOCK || WSAGetLastError() == WSAETIMEDOUT; }
 static bool inProgress() { return WSAGetLastError() == WSAEWOULDBLOCK; }
 static bool interrupted() { return false; }
@@ -38,6 +48,7 @@ using sock_t = int;
 #define CLOSESOCK ::close
 #define POLLFN ::poll
 using pollfd_t = pollfd;
+static std::string errText(int e) { return strerror(e); }
 static std::string lastError() { return strerror(errno); }
 static bool wouldBlock() { return errno == EAGAIN || errno == EWOULDBLOCK; }
 static bool inProgress() { return errno == EINPROGRESS; }
@@ -125,14 +136,9 @@ static double effTimeout(const struct Sock *);
 // wait until the socket can be read (POLLIN) or written (POLLOUT); false on timeout. timeout < 0 waits for ever.
 // Inside a task with other tasks alive the task parks and the others run (a cancel or a deadline is raised from here)
 static bool waitFor(sock_t fd, short events, double timeout, int line = 0, int col = 0) {
-#ifndef _WIN32
 	int hr = concWaitFdFor((int)fd, (events & POLLOUT) != 0, timeout, line, col);
 	if (hr >= 0)
 		return hr == 1;
-#else
-	(void)line;
-	(void)col;
-#endif
 	for (;;) {
 		pollfd_t p{};
 		p.fd = fd;
@@ -153,7 +159,7 @@ static void ready(Args &a, const Sock *s, short events, const std::string &fn, c
 }
 
 // getaddrinfo without holding up the other tasks: inside a task that has company the lookup runs on a helper thread and the task waits for
-// a byte on a pipe; otherwise (and on Windows) it is the plain call
+// a byte on a pipe; otherwise it is the plain call
 struct GaiState {
 	std::string host, serv;
 	bool hasHost = false;
@@ -162,26 +168,22 @@ struct GaiState {
 	int rc = 0;
 	int fds[2] = {-1, -1};
 	~GaiState() {
-#ifndef _WIN32
-		if (fds[0] >= 0) ::close(fds[0]);
-		if (fds[1] >= 0) ::close(fds[1]);
-#endif
+		if (fds[0] >= 0) wake::close(fds[0]);
+		if (fds[1] >= 0) wake::close(fds[1]);
 		if (res) freeaddrinfo(res);
 	}
 };
 static int lookup(const char *host, const char *serv, const addrinfo *hints, addrinfo **res, int line, int col) {
-#ifndef _WIN32
 	if (concCanYield()) {
 		auto st = std::make_shared<GaiState>();
 		st->hasHost = host != nullptr;
 		if (host) st->host = host;
 		st->serv = serv ? serv : "";
 		st->hints = *hints;
-		if (::pipe(st->fds) == 0) {
+		if (wake::pair(st->fds)) {
 			std::thread([st] {
 				st->rc = getaddrinfo(st->hasHost ? st->host.c_str() : nullptr, st->serv.empty() ? nullptr : st->serv.c_str(), &st->hints, &st->res);
-				char b = 1;
-				(void)!::write(st->fds[1], &b, 1);
+				wake::send(st->fds[1]);
 			}).detach();
 			waitFor(st->fds[0], POLLIN, -1, line, col); // a cancel is raised from here; the thread finishes on its own and the state dies with it
 			int rc = st->rc;
@@ -190,10 +192,6 @@ static int lookup(const char *host, const char *serv, const addrinfo *hints, add
 			return rc;
 		}
 	}
-#else
-	(void)line;
-	(void)col;
-#endif
 	return getaddrinfo(host, serv, hints, res);
 }
 
@@ -209,10 +207,8 @@ static std::string hostOf(const sockaddr_storage &ss, int &port) {
 		inet_ntop(AF_INET6, &in->sin6_addr, host, sizeof host);
 		port = ntohs(in->sin6_port);
 	}
-#ifndef _WIN32
 	else if (ss.ss_family == AF_UNIX)
 		return reinterpret_cast<const sockaddr_un *>(&ss)->sun_path;
-#endif
 	return host;
 }
 static std::string hostOfAddr(const sockaddr_storage &ss) {
@@ -241,7 +237,6 @@ static Value addressValue(const sockaddr_storage &ss) {
 // host and port -> an address of the socket's family; names are looked up
 static void makeAddr(Args &a, const std::string &fn, const Sock *s, const std::string &host, long long port, sockaddr_storage &out, socklen_t &len) {
 	out = sockaddr_storage{};
-#ifndef _WIN32
 	if (s->family == AF_UNIX) {
 		auto *un = reinterpret_cast<sockaddr_un *>(&out);
 		if (host.empty() || host.size() >= sizeof un->sun_path)
@@ -251,7 +246,6 @@ static void makeAddr(Args &a, const std::string &fn, const Sock *s, const std::s
 		len = (socklen_t)sizeof(sockaddr_un);
 		return;
 	}
-#endif
 	if (port < 0 || port > 65535)
 		throw ValueError(fn + ": port must be from 0 to 65535, got " + std::to_string(port), a.line, a.col);
 	addrinfo hints{}, *res = nullptr;
@@ -330,7 +324,7 @@ static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string 
 			getsockopt(s->fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char *>(&err), &el);
 			ok = err == 0;
 			if (!ok) {
-				why = strerror(err);
+				why = errText(err);
 				code = err;
 			}
 		}
@@ -403,6 +397,9 @@ static bool membership(Args &a, Sock *s, bool join, const std::string &fn) {
 #ifndef _WIN32
 		if (!iface.empty() && !(req.ipv6mr_interface = if_nametoindex(iface.c_str())))
 			throw ValueError(fn + ": no network interface called '" + iface + "'", a.line, a.col);
+#else
+		if (!iface.empty())
+			throw ValueError(fn + ": an IPv6 interface name is not supported on Windows", a.line, a.col);
 #endif
 		return setsockopt(s->fd, IPPROTO_IPV6, join ? IPV6_JOIN_GROUP : IPV6_LEAVE_GROUP, reinterpret_cast<const char *>(&req), sizeof req) == 0;
 	}
@@ -603,11 +600,8 @@ static Value connectTcpImpl(Args &a, const std::string &fn) {
 
 extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std::string> &symbols) {
 	Module m(env, symbols, "Socket", "TCP, UDP, Unix-domain and TLS (client) sockets as objects. Data is a str (taken as its bytes) or a list of ints from 0 to 255. The system's socket layer starts with the first socket and ends with the last.");
-	std::vector<std::pair<std::string, long long>> families{{"INET", AF_INET}, {"INET6", AF_INET6}, {"UNSPEC", AF_UNSPEC}};
-#ifndef _WIN32
-	families.push_back({"UNIX", AF_UNIX});
-#endif
-	m.enumeration("Family", "Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; not on Windows), UNSPEC (either; only for resolve).", families);
+	std::vector<std::pair<std::string, long long>> families{{"INET", AF_INET}, {"INET6", AF_INET6}, {"UNSPEC", AF_UNSPEC}, {"UNIX", AF_UNIX}};
+	m.enumeration("Family", "Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; stream sockets only on Windows), UNSPEC (either; only for resolve).", families);
 	m.enumeration("Type", "Socket types: STREAM (TCP), DGRAM (UDP), RAW.", {{"STREAM", SOCK_STREAM}, {"DGRAM", SOCK_DGRAM}, {"RAW", SOCK_RAW}});
 	m.enumeration("Protocol", "Protocols for Socket(...): DEFAULT (the usual one for the type), TCP, UDP, ICMP, ICMPV6.", {{"DEFAULT", 0}, {"TCP", IPPROTO_TCP}, {"UDP", IPPROTO_UDP}, {"ICMP", IPPROTO_ICMP}, {"ICMPV6", IPPROTO_ICMPV6}});
 	m.enumeration("Shutdown", "What shutdown() ends: READ, WRITE or BOTH.", {{"READ", 0}, {"WRITE", 1}, {"BOTH", 2}});
@@ -720,10 +714,9 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		if (buffered)
 			ms = 0;
 		int r;
-#ifndef _WIN32
 		if (ms != 0 && concCanYield()) { // poll in short steps, parked in between, so the other tasks run
-			static int idle[2] = {-1, -1};
-			if (idle[0] < 0 && ::pipe(idle) != 0)
+			static int idle[2] = {-1, -1}; // never readable: a wait on it with a timeout is a sleep of the task
+			if (idle[0] < 0 && !wake::pair(idle))
 				idle[0] = -1;
 			auto t0 = std::chrono::steady_clock::now();
 			for (;;) {
@@ -736,7 +729,6 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 				concWaitFdFor(idle[0], false, std::min(left, 0.002), a.line, a.col);
 			}
 		} else
-#endif
 		do
 			r = fds.empty() ? emptyWait(ms) : POLLFN(fds.data(), (unsigned long)fds.size(), ms);
 		while (r < 0 && interrupted());
@@ -764,10 +756,8 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 	S.resource([](void *p) {
 		auto *s = static_cast<Sock *>(p);
 		CLOSESOCK(s->fd);
-#ifndef _WIN32
 		if (!s->unixPath.empty())
-			unlink(s->unixPath.c_str());
-#endif
+			std::remove(s->unixPath.c_str());
 		delete s;
 	});
 	S.ctor({{"family", "Family"}, {"type", "Type"}, {"protocol?", "Protocol"}}, "A new socket: family INET or INET6 (or UNIX), type STREAM (TCP) or DGRAM (UDP).", [](Args &a) -> void * {
@@ -794,7 +784,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		Value v = newSock(a, "Socket.Socket.listen_tcp", family, SOCK_STREAM, 0);
 		Sock *s = static_cast<Sock *>(sockClass->handleOf(v, a.line, a.col));
 		int one = 1;
-#ifndef _WIN32
+#ifndef _WIN32 // there SO_REUSEADDR lets another process take the port
 		setsockopt(s->fd, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&one), sizeof one);
 #endif
 		if (::bind(s->fd, reinterpret_cast<sockaddr *>(&ss), len) != 0)
@@ -824,15 +814,34 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 			fail(a, "Socket.Socket.bind_udp", "cannot bind " + a.s(0) + ":" + std::to_string(a.i(1)));
 		return v;
 	});
-#ifndef _WIN32
-	S.staticFn("pair", {{"type?", "Type"}}, "list[Socket]", "Two Unix-domain sockets connected to each other (type STREAM by default). Not on Windows.", [](Args &a) {
-		int fds[2];
+	S.staticFn("pair", {{"type?", "Type"}}, "list[Socket]", "Two Unix-domain sockets connected to each other (type STREAM by default; only STREAM on Windows).", [](Args &a) {
 		int type = a.has(0) ? (int)a.i(0) : SOCK_STREAM;
+#ifdef _WIN32 // no socketpair: a listener on a file of the temp folder, one connect, one accept
+		if (type != SOCK_STREAM)
+			throw ValueError("Socket.Socket.pair: only STREAM on Windows", a.line, a.col);
+		Value l = newSock(a, "Socket.Socket.pair", AF_UNIX, type, 0), c = newSock(a, "Socket.Socket.pair", AF_UNIX, type, 0);
+		Sock *ls = static_cast<Sock *>(sockClass->handleOf(l, a.line, a.col)), *cs = static_cast<Sock *>(sockClass->handleOf(c, a.line, a.col));
+		char dir[MAX_PATH];
+		static std::atomic<int> serial{0};
+		GetTempPathA(sizeof dir, dir);
+		sockaddr_un un{};
+		un.sun_family = AF_UNIX;
+		snprintf(un.sun_path, sizeof un.sun_path, "%sysock-%lu-%d", dir, (unsigned long)GetCurrentProcessId(), serial++);
+		bool ok = ::bind(ls->fd, reinterpret_cast<sockaddr *>(&un), sizeof un) == 0 && ::listen(ls->fd, 1) == 0 && ::connect(cs->fd, reinterpret_cast<sockaddr *>(&un), sizeof un) == 0;
+		sock_t b = ok ? ::accept(ls->fd, nullptr, nullptr) : INVALID_SOCKET;
+		std::string why = lastError();
+		int code = lastCode();
+		std::remove(un.sun_path);
+		if (invalid(b))
+			sockFail("Socket.Socket.pair: " + why, code, a.line, a.col);
+		return Value::List({c, sockClass->make(new Sock(b, AF_UNIX, type))});
+#else
+		int fds[2];
 		if (::socketpair(AF_UNIX, type, 0, fds) != 0)
 			sockFail("Socket.Socket.pair: " + lastError(), lastCode(), a.line, a.col);
 		return Value::List({sockClass->make(new Sock(fds[0], AF_UNIX, type)), sockClass->make(new Sock(fds[1], AF_UNIX, type))});
-	});
 #endif
+	});
 
 	S.method("bind", {{"host", "Address | str"}, {"port?", "int"}}, "None", "Give the socket a local address: an Address, or a host and a port. Host \"\" means every interface; port 0 lets the system pick one (see local_address). For a Unix socket host is the path.", [](Args &a) {
 		auto *s = a.handle<Sock>();
