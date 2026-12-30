@@ -112,6 +112,14 @@ On Windows (Visual Studio) OpenSSL is linked into the DLLs (`libssl_static.lib` 
 A refused connection to a closed port on another machine is reported by Windows 10 2004 and later. Unix-domain sockets work on Windows 10 1803 and later (`Socket` only, stream type;
 the `Http` client does not connect to a Unix socket there). `Socket.Socket.listen_tcp` and the `Http` server do not turn address reuse on there: Windows would let another program take the port.
 
+## Code of other projects
+
+The libraries `y-http` and `y-socket` contain code of these projects.
+
+- Boost.Asio and Boost.Beast from Boost 1.83 or later (a system Boost, or the headers of Boost 1.92.0 that CMake downloads and checks). They are header-only and are compiled into the library on every system. Boost Software License 1.0: [LICENSE_1_0.txt](https://github.com/boostorg/boost/blob/boost-1.92.0/LICENSE_1_0.txt).
+- OpenSSL 3, from the OpenSSL that is installed on the build machine. On Windows its static libraries are linked into `y-http.dll` and `y-socket.dll`. On Linux and macOS the library links the OpenSSL of the system and contains none. OpenSSL 3 is under the Apache License 2.0: [LICENSE.txt](https://github.com/openssl/openssl/blob/openssl-3.5.0/LICENSE.txt).
+- zlib, only when CMake finds a zlib package (on Windows normally none). It is linked as the build finds it. zlib licence: [LICENSE](https://github.com/madler/zlib/blob/v1.4/LICENSE).
+
 ## License
 
 This project is licensed under the same license as the **y--** programming language. See the [LICENSE](LICENSE) file for details.
