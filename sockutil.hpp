@@ -1,15 +1,16 @@
-// A channel that wakes a wait or never does: a pipe, on Windows two connected loopback sockets (WSAPoll waits on sockets only).
+// Sockets on Windows and elsewhere. wake: a channel that wakes a wait or never does: a pipe, on Windows two connected loopback sockets (WSAPoll waits on sockets only).
 #pragma once
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <mstcpip.h>
 #include <mutex>
 #else
 #include <fcntl.h>
 #include <unistd.h>
 #endif
 
-namespace wake {
+namespace sockutil {
 // WSAStartup before the first socket; nothing ends it (the process does)
 inline void startup() {
 #ifdef _WIN32
@@ -65,6 +66,20 @@ inline void send(int fd) {
 	(void)!::write(fd, &b, 1);
 #endif
 }
+// Windows sends the SYN of a connect to a closed port again and again: the refusal comes after about 2 s. On the loopback nothing is lost, so the first answer counts.
+inline void loopback_fast_refuse(int fd, const sockaddr *a) {
+#ifdef _WIN32
+	bool lo = (a->sa_family == AF_INET && (ntohl(((const sockaddr_in *)a)->sin_addr.s_addr) >> 24) == 127) || (a->sa_family == AF_INET6 && IN6_IS_ADDR_LOOPBACK(&((const sockaddr_in6 *)a)->sin6_addr));
+	if (!lo)
+		return;
+	TCP_INITIAL_RTO_PARAMETERS p{TCP_INITIAL_RTO_UNSPECIFIED_RTT, TCP_INITIAL_RTO_NO_SYN_RETRANSMISSIONS};
+	DWORD n = 0;
+	WSAIoctl((SOCKET)fd, SIO_TCP_INITIAL_RTO, &p, sizeof p, nullptr, 0, &n, nullptr, nullptr);
+#else
+	(void)fd;
+	(void)a;
+#endif
+}
 inline void close(int fd) {
 #ifdef _WIN32
 	closesocket((SOCKET)fd);
@@ -72,4 +87,4 @@ inline void close(int fd) {
 	::close(fd);
 #endif
 }
-} // namespace wake
+} // namespace sockutil

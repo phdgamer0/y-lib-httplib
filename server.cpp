@@ -5,7 +5,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include "wake.hpp" // after the headers of ymm: windows.h defines ERROR, DELETE ...
+#include "sockutil.hpp" // after the headers of ymm: windows.h defines ERROR, DELETE ...
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -613,6 +613,7 @@ static void serveConn(ServerP sp, std::shared_ptr<net::Conn> cp) {
 		ServerState &s;
 		ConnRec &rec;
 		~Done() {
+			rec.c->linger();
 			{
 				std::lock_guard<std::mutex> lk(s.mu);
 				s.conns.erase(&rec);
@@ -802,7 +803,7 @@ ServerP startServer(const ServerP &s, const std::string &host, int port, std::st
 	s->stopping = false;
 	s->running = true;
 	if (s->wake[0] < 0)
-		wake::pair(s->wake);
+		sockutil::pair(s->wake);
 	concSpawn([s] {
 		try {
 			for (;;) {
@@ -830,7 +831,7 @@ ServerP startServer(const ServerP &s, const std::string &host, int port, std::st
 		}
 		s->running = false;
 		if (s->wake[1] >= 0)
-			wake::send(s->wake[1]); // wakes a listen() that waits
+			sockutil::send(s->wake[1]); // wakes a listen() that waits
 	});
 	return s;
 }
@@ -870,7 +871,7 @@ void stopServer(const ServerP &s, double grace) {
 		s->lfd = -1;
 	}
 	if (s->wake[1] >= 0)
-		wake::send(s->wake[1]);
+		sockutil::send(s->wake[1]);
 }
 
 // ---- the classes

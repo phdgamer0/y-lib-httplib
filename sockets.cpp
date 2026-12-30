@@ -3,7 +3,7 @@
 // or non-blocking mode is set. Failures are SocketError (an IOError whose `code` is the errno); a call that runs out of time is TimeoutError.
 #include "util.hpp"
 #include "conc.hpp"
-#include "wake.hpp"
+#include "sockutil.hpp"
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
@@ -21,6 +21,8 @@ using sock_t = SOCKET;
 #define POLLFN WSAPoll
 using pollfd_t = WSAPOLLFD;
 static std::string errText(int e) {
+	if (e == WSAESHUTDOWN) // what send reports after shutdown(): the text of the other systems
+		return "Broken pipe";
 	char b[256];
 	DWORD n = FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, (DWORD)e, 0, b, sizeof b, nullptr);
 	while (n && (b[n - 1] == '\n' || b[n - 1] == '\r' || b[n - 1] == ' '))
@@ -168,8 +170,8 @@ struct GaiState {
 	int rc = 0;
 	int fds[2] = {-1, -1};
 	~GaiState() {
-		if (fds[0] >= 0) wake::close(fds[0]);
-		if (fds[1] >= 0) wake::close(fds[1]);
+		if (fds[0] >= 0) sockutil::close(fds[0]);
+		if (fds[1] >= 0) sockutil::close(fds[1]);
 		if (res) freeaddrinfo(res);
 	}
 };
@@ -180,10 +182,10 @@ static int lookup(const char *host, const char *serv, const addrinfo *hints, add
 		if (host) st->host = host;
 		st->serv = serv ? serv : "";
 		st->hints = *hints;
-		if (wake::pair(st->fds)) {
+		if (sockutil::pair(st->fds)) {
 			std::thread([st] {
 				st->rc = getaddrinfo(st->hasHost ? st->host.c_str() : nullptr, st->serv.empty() ? nullptr : st->serv.c_str(), &st->hints, &st->res);
-				wake::send(st->fds[1]);
+				sockutil::send(st->fds[1]);
 			}).detach();
 			waitFor(st->fds[0], POLLIN, -1, line, col); // a cancel is raised from here; the thread finishes on its own and the state dies with it
 			int rc = st->rc;
@@ -298,6 +300,8 @@ static Value newSock(Args &a, const std::string &fn, int family, int type, int p
 static bool connectTo(Sock *s, const sockaddr *addr, socklen_t len, std::string &why, bool &timedOut, int &code, int line = 0, int col = 0) {
 	timedOut = false;
 	code = 0;
+	if (s->type == SOCK_STREAM)
+		sockutil::loopback_fast_refuse((int)s->fd, addr);
 	const double tmo = effTimeout(s);
 	if ((tmo < 0 && !concCanYield()) || !s->blocking) {
 		if (::connect(s->fd, addr, len) == 0 || (!s->blocking && inProgress()))
@@ -716,7 +720,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		int r;
 		if (ms != 0 && concCanYield()) { // poll in short steps, parked in between, so the other tasks run
 			static int idle[2] = {-1, -1}; // never readable: a wait on it with a timeout is a sleep of the task
-			if (idle[0] < 0 && !wake::pair(idle))
+			if (idle[0] < 0 && !sockutil::pair(idle))
 				idle[0] = -1;
 			auto t0 = std::chrono::steady_clock::now();
 			for (;;) {
