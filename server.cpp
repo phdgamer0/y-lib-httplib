@@ -613,12 +613,12 @@ static void serveConn(ServerP sp, std::shared_ptr<net::Conn> cp) {
 		ServerState &s;
 		ConnRec &rec;
 		~Done() {
-			rec.c->linger();
 			{
 				std::lock_guard<std::mutex> lk(s.mu);
 				s.conns.erase(&rec);
 			}
 			s.nconn--;
+			rec.c->linger(); // (the connection is still held by the task)
 		}
 	} done{s, rec};
 	try {
