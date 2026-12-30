@@ -1,5 +1,4 @@
 #include "net.hpp"
-#include "wake.hpp"
 #include "ylang/conc.hpp"
 #include <algorithm>
 #include <cerrno>
@@ -9,6 +8,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
+#include "wake.hpp" // after the headers of ymm: windows.h defines ERROR, DELETE ...
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>

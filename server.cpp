@@ -1,11 +1,11 @@
 // HTTP server: one y-- task per connection (keep-alive loop inside), Beast's parser, our own response writer.
 #include "server.hpp"
-#include "wake.hpp"
 #include "wire.hpp"
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include "wake.hpp" // after the headers of ymm: windows.h defines ERROR, DELETE ...
 #ifndef _WIN32
 #include <unistd.h>
 #endif
