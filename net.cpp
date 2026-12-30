@@ -8,7 +8,7 @@
 #include <openssl/pem.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
-#include "wake.hpp" // after the headers of ymm: windows.h defines ERROR, DELETE ...
+#include "sockutil.hpp" // after the headers of ymm: windows.h defines ERROR, DELETE ...
 #ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
@@ -216,6 +216,28 @@ void Conn::shutdown_read() {
 		::shutdown(fd, SHUT_RD);
 #endif
 }
+// Windows: closesocket on unread data sends a reset, and the peer then loses the answer it has not read yet (a 431). Called by a task before it
+// lets go of its connection (not from a destructor: it waits): end it as a graceful close, for 0.3 s at most. Elsewhere the close does it.
+void Conn::linger() {
+#ifdef _WIN32
+	if (fd < 0)
+		return;
+	::shutdown(fd, SD_SEND);
+	deadline = clk::now() + std::chrono::milliseconds(300);
+	idle = -1;
+	char drain[4096];
+	try {
+		for (;;) {
+			int r = ::recv(fd, drain, sizeof drain, 0);
+			if (r > 0)
+				continue;
+			if (r == 0 || !wouldBlock(lastErr()) || !wait(false))
+				break;
+		}
+	} catch (...) { // a cancel at the end of the program
+	}
+#endif
+}
 void Conn::close() {
 	if (ssl) {
 		SSL_set_quiet_shutdown(ssl, 0);
@@ -225,22 +247,6 @@ void Conn::close() {
 		ssl = nullptr;
 	}
 	if (fd >= 0) {
-#ifdef _WIN32 // closesocket on unread data sends a reset, and the peer then loses the answer it has not read yet (a 431): end it as a graceful close, for 0.3 s at most
-		::shutdown(fd, SD_SEND);
-		deadline = clk::now() + std::chrono::milliseconds(300);
-		idle = -1;
-		char drain[4096];
-		try {
-			for (;;) {
-				int r = ::recv(fd, drain, sizeof drain, 0);
-				if (r > 0)
-					continue;
-				if (r == 0 || !wouldBlock(lastErr()) || !wait(false))
-					break;
-			}
-		} catch (...) { // a cancel at the end of the program
-		}
-#endif
 		close_fd(fd);
 		fd = -1;
 	}
@@ -482,7 +488,7 @@ struct Gai {
 };
 std::unique_ptr<Conn> connect_tcp(const std::string &host, int port, double timeout, std::string &error, bool &timedOut, int family) {
 	timedOut = false;
-	wake::startup();
+	sockutil::startup();
 	auto g = std::make_shared<Gai>();
 	g->host = host;
 	g->serv = std::to_string(port);
@@ -506,6 +512,7 @@ std::unique_ptr<Conn> connect_tcp(const std::string &host, int port, double time
 		c->fd = fd;
 		if (timeout >= 0)
 			c->deadline = start + std::chrono::duration_cast<clk::duration>(std::chrono::duration<double>(timeout));
+		sockutil::loopback_fast_refuse(fd, ai->ai_addr);
 		int r = ::connect(fd, ai->ai_addr, (socklen_t)ai->ai_addrlen);
 		int e = r == 0 ? 0 : lastErr();
 #ifndef _WIN32
@@ -579,7 +586,7 @@ std::unique_ptr<Conn> connect_unix(const std::string &path, double timeout, std:
 #endif
 }
 int listen_tcp(const std::string &host, int port, int backlog, bool reuse, std::string &error, int &bound, int family) {
-	wake::startup();
+	sockutil::startup();
 	addrinfo hints{}, *res = nullptr;
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_flags = AI_PASSIVE;

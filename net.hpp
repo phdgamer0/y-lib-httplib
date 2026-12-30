@@ -31,6 +31,7 @@ struct Conn {
 	bool write_all(const void *buf, size_t n); // false: timeout or failure (err / why)
 	bool wait(bool forWrite);                 // false on timeout
 	void shutdown_read();                     // wakes a task that waits to read (graceful stop); safe from any thread
+	void linger();                            // before close(), in a task: lets the peer read what it was sent (Windows)
 	void close();
 	~Conn() { close(); }
 	std::string peer_ip, local_ip;
