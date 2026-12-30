@@ -108,6 +108,10 @@ yenv install httplib
 This clones the repository, builds the shared libraries (`liby-http.so`, `liby-socket.so`; `.dll` on Windows) and
 registers them in `~/.yenv/lib/`.
 
+On Windows (Visual Studio) OpenSSL is linked into the DLLs (`libssl_static.lib` of the OpenSSL 3 developer package), so no OpenSSL DLL is needed at run time.
+A refused connection to a closed port on another machine is reported by Windows 10 2004 and later. Unix-domain sockets work on Windows 10 1803 and later (`Socket` only, stream type;
+the `Http` client does not connect to a Unix socket there). `Socket.Socket.listen_tcp` and the `Http` server do not turn address reuse on there: Windows would let another program take the port.
+
 ## License
 
 This project is licensed under the same license as the **y--** programming language. See the [LICENSE](LICENSE) file for details.

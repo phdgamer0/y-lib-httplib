@@ -82,7 +82,7 @@ A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). ti
 .SH STATIC
 .B Socket.listen_tcp(host: str, port: int, backlog?: int) \-> Socket
 .PP
-A TCP socket that listens on host and port (host "" is every interface, port 0 picks a free one: see local_address). Address reuse is on.
+A TCP socket that listens on host and port (host "" is every interface, port 0 picks a free one: see local_address). Address reuse is on (not on Windows, where it would let another program take the port).
 .SH STATIC
 .B Socket.bind_udp(host: str, port: int) \-> Socket
 .PP

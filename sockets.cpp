@@ -770,7 +770,7 @@ extern "C" void YlangLoadModule(std::shared_ptr<Env> env, const std::vector<std:
 		return rawSock(a, "Socket.Socket", (int)a.i(0), (int)a.i(1), a.has(2) ? (int)a.i(2) : 0);
 	});
 	S.staticFn("connect_tcp", {{"host", "str"}, {"port", "int"}, {"timeout?", "float"}}, "Socket", "A TCP socket connected to host and port (a name or an address, IPv4 or IPv6). timeout (seconds) limits the connecting and is kept for later calls.", [](Args &a) { return connectTcpImpl(a, "Socket.Socket.connect_tcp"); });
-	S.staticFn("listen_tcp", {{"host", "str"}, {"port", "int"}, {"backlog?", "int"}}, "Socket", "A TCP socket that listens on host and port (host \"\" is every interface, port 0 picks a free one: see local_address). Address reuse is on.", [](Args &a) {
+	S.staticFn("listen_tcp", {{"host", "str"}, {"port", "int"}, {"backlog?", "int"}}, "Socket", "A TCP socket that listens on host and port (host \"\" is every interface, port 0 picks a free one: see local_address). Address reuse is on (not on Windows, where it would let another program take the port).", [](Args &a) {
 		Winsock guard;
 		if (a.i(1) < 0 || a.i(1) > 65535)
 			throw ValueError("Socket.Socket.listen_tcp: port must be from 0 to 65535, got " + std::to_string(a.i(1)), a.line, a.col);

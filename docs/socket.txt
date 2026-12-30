@@ -83,7 +83,7 @@ STATIC: Socket.connect_tcp(host: str, port: int, timeout?: float) -> Socket
 
 
 STATIC: Socket.listen_tcp(host: str, port: int, backlog?: int) -> Socket
-    A TCP socket that listens on host and port (host "" is every interface, port 0 picks a free one: see local_address). Address reuse is on.
+    A TCP socket that listens on host and port (host "" is every interface, port 0 picks a free one: see local_address). Address reuse is on (not on Windows, where it would let another program take the port).
 
 
 STATIC: Socket.bind_udp(host: str, port: int) -> Socket
