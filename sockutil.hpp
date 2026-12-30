@@ -38,9 +38,21 @@ inline bool pair(int fds[2]) {
 	sa.sin_family = AF_INET;
 	sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 	int len = sizeof sa;
-	bool ok = ls != INVALID_SOCKET && a != INVALID_SOCKET && ::bind(ls, (sockaddr *)&sa, sizeof sa) == 0 && ::listen(ls, 1) == 0 && getsockname(ls, (sockaddr *)&sa, &len) == 0 && ::connect(a, (sockaddr *)&sa, sizeof sa) == 0;
-	if (ok)
-		b = ::accept(ls, nullptr, nullptr);
+	bool ok = ls != INVALID_SOCKET && a != INVALID_SOCKET && ::bind(ls, (sockaddr *)&sa, sizeof sa) == 0 && ::listen(ls, 4) == 0 && getsockname(ls, (sockaddr *)&sa, &len) == 0 && ::connect(a, (sockaddr *)&sa, sizeof sa) == 0;
+	// another process may connect to the listener first: only the peer that is our own socket counts, strangers are closed
+	sockaddr_in me{}, peer{};
+	int ml = sizeof me;
+	ok = ok && getsockname(a, (sockaddr *)&me, &ml) == 0;
+	for (int i = 0; ok && i < 4 && b == INVALID_SOCKET; i++) {
+		int pl = sizeof peer;
+		SOCKET c = ::accept(ls, (sockaddr *)&peer, &pl);
+		if (c == INVALID_SOCKET)
+			break;
+		if (peer.sin_addr.s_addr == me.sin_addr.s_addr && peer.sin_port == me.sin_port)
+			b = c;
+		else
+			closesocket(c);
+	}
 	if (ls != INVALID_SOCKET)
 		closesocket(ls);
 	if (!ok || b == INVALID_SOCKET) {
