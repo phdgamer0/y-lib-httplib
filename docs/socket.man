@@ -26,7 +26,7 @@ Wait until a socket of the first list can be read (or accepted from, or has hung
 .SH ENUM
 .B Socket.Family
 .PP
-Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; not on Windows), UNSPEC (either; only for resolve). Members: INET = 2, INET6 = 10, UNSPEC = 0, UNIX = 1
+Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; stream sockets only on Windows), UNSPEC (either; only for resolve). Members: INET = 2, INET6 = 10, UNSPEC = 0, UNIX = 1
 .SH ENUM
 .B Socket.Type
 .PP
@@ -90,7 +90,7 @@ A UDP socket bound to host and port (host "" is every interface, port 0 picks a 
 .SH STATIC
 .B Socket.pair(type?: Type) \-> list[Socket]
 .PP
-Two Unix\-domain sockets connected to each other (type STREAM by default). Not on Windows.
+Two Unix\-domain sockets connected to each other (type STREAM by default; only STREAM on Windows).
 .SH STATIC
 .B Socket.connect_tls(host: str, port: int, timeout?: float, verify?: bool, ca_file?: str) \-> Socket
 .PP

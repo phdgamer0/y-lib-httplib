@@ -225,6 +225,22 @@ void Conn::close() {
 		ssl = nullptr;
 	}
 	if (fd >= 0) {
+#ifdef _WIN32 // closesocket on unread data sends a reset, and the peer then loses the answer it has not read yet (a 431): end it as a graceful close, for 0.3 s at most
+		::shutdown(fd, SD_SEND);
+		deadline = clk::now() + std::chrono::milliseconds(300);
+		idle = -1;
+		char drain[4096];
+		try {
+			for (;;) {
+				int r = ::recv(fd, drain, sizeof drain, 0);
+				if (r > 0)
+					continue;
+				if (r == 0 || !wouldBlock(lastErr()) || !wait(false))
+					break;
+			}
+		} catch (...) { // a cancel at the end of the program
+		}
+#endif
 		close_fd(fd);
 		fd = -1;
 	}

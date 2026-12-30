@@ -27,7 +27,7 @@ FUNCTION: Socket.select(readable: list[Socket], writable?: list[Socket], errors?
 
 ----------------------------------------------------------------------------
 ENUM: Socket.Family
-    Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; not on Windows), UNSPEC (either; only for resolve). Members: INET = 2, INET6 = 10, UNSPEC = 0, UNIX = 1
+    Address families: INET (IPv4), INET6 (IPv6), UNIX (a path on this machine; stream sockets only on Windows), UNSPEC (either; only for resolve). Members: INET = 2, INET6 = 10, UNSPEC = 0, UNIX = 1
 
 ----------------------------------------------------------------------------
 ENUM: Socket.Type
@@ -91,7 +91,7 @@ STATIC: Socket.bind_udp(host: str, port: int) -> Socket
 
 
 STATIC: Socket.pair(type?: Type) -> list[Socket]
-    Two Unix-domain sockets connected to each other (type STREAM by default). Not on Windows.
+    Two Unix-domain sockets connected to each other (type STREAM by default; only STREAM on Windows).
 
 
 STATIC: Socket.connect_tls(host: str, port: int, timeout?: float, verify?: bool, ca_file?: str) -> Socket
