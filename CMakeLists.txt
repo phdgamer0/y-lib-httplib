@@ -18,7 +18,7 @@ find_package(Threads REQUIRED)
 set(YLANG_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../y---lang" CACHE PATH "y-- source directory")
 set(YLIB_KIT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../y-lib-kit" CACHE PATH "folder of ymmlib.hpp")
 include(cmake/boost_headers.cmake)   # sets YHTTP_BOOST_INCLUDE: a system Boost >= 1.83, YHTTP_BOOST_ROOT, or a pinned download
-set(YLIB_VERSION "0.3.2" CACHE STRING "library version")
+set(YLIB_VERSION "0.3.3" CACHE STRING "library version")
 
 add_library(y-httplib SHARED module.cpp util.cpp net.cpp server.cpp client.cpp ws.cpp)
 set_target_properties(y-httplib PROPERTIES OUTPUT_NAME y-http)
